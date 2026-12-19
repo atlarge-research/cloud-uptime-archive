@@ -15,7 +15,10 @@ from cloud_rebuild import schema
 from cloud_rebuild.sources import aws_common as ac
 from cloud_rebuild.sources import aws_status_feed as feed
 
-FIX = Path(__file__).parent / "fixtures" / "aws_status_feed" / "entries.jsonl"
+FIXDIR = Path(__file__).parent / "fixtures" / "aws_status_feed"
+# entries.jsonl: all versions of a few incidents; entries_review.jsonl: latest version of the
+# incidents named in the code review (plus all three Kinesis 2020-11 entries).
+FIXES = [FIXDIR / "entries.jsonl", FIXDIR / "entries_review.jsonl"]
 UTC = timezone.utc
 
 
@@ -25,13 +28,16 @@ def T(s):
 
 @pytest.fixture(scope="module")
 def built():
-    rows = [json.loads(line) for line in FIX.read_text().splitlines()]
+    rows = [json.loads(line) for f in FIXES for line in f.read_text().splitlines()]
     e = pd.DataFrame(rows)
     for c in ("first_seen", "last_seen"):
         e[c] = pd.to_datetime(e[c], utc=True)
-    df = schema.conform(feed.build(e))
+    stats = {}
+    df = schema.conform(feed.build(e, stats))
     assert schema.validate(df) == []
-    return df.set_index("incident_id")
+    df = df.set_index("incident_id")
+    df.attrs["stats"] = stats
+    return df
 
 
 # ---------------------------------------------------------------- time zones / anchoring
@@ -82,7 +88,7 @@ def test_range_with_dates_and_other_zones():
                                  "Between 8:19 AM and 9:43 AM KST, EC2 instances experienced DNS resolution issues")])
     assert tt.start == datetime(2018, 11, 21, 23, 19, tzinfo=UTC) and tt.end == datetime(2018, 11, 22, 0, 43, tzinfo=UTC)
     tt = ac.times_from_updates([(datetime(2021, 6, 18, 9, 36, tzinfo=UTC), -7,
-                                 "Beginning at 12:58 PM UTC+8, we experienced ... by 03:58 PM UTC+8, recovered.")])
+                                 "Beginning at 12:58 PM UTC+8, we experienced errors. By 03:58 PM UTC+8, all volumes had fully recovered.")])
     assert tt.start == datetime(2021, 6, 18, 4, 58, tzinfo=UTC) and tt.end == datetime(2021, 6, 18, 7, 58, tzinfo=UTC)
 
 
@@ -108,6 +114,23 @@ def test_long_duration_flagged():
     first, last = datetime(2017, 7, 5, tzinfo=UTC), datetime(2017, 7, 20, tzinfo=UTC)
     tt = ac.TextTimes(first, last, "range")
     assert "duration_gt_7d" in ac.finish_times(tt, first, last)[3]
+
+
+def test_clause_roles():
+    ref = datetime(2021, 8, 31, 23, 2, tzinfo=UTC)
+    ev = ac.evidence("Beginning at 2:52 PM PDT, we experienced issues. Connectivity was restored at 3:22 PM PDT, "
+                     "at which point the vast majority of database instances recovered.", ref, -7)
+    assert ev.onsets == [datetime(2021, 8, 31, 21, 52, tzinfo=UTC)] and ev.cessations == []
+    ev = ac.evidence("By 6:03 AM PDT, API error rates had returned to normal levels, but some Auto Scaling "
+                     "workflows continued to see delays until 6:35 AM PDT.", ref, -7)
+    assert ev.cessations == []
+    assert ac.evidence("We will provide another update by 3:15 PM PDT.", ref, -7).cessations == []
+    ev = ac.evidence("Recovery for scaling latency occurred at 1:15 PM PDT, and recovery for provisioning "
+                     "latency occurred at 3:35 PM PDT.", ref, -7)
+    assert max(ev.cessations) == datetime(2021, 8, 31, 22, 35, tzinfo=UTC) and ev.onsets == []
+    ev = ac.evidence("Beginning at 11:10 AM PDT, we began experiencing errors in use1-az2. Between 2:00 PM and "
+                     "2:50 PM PDT, we also experienced an unrelated issue in use1-az1.", ref, -7)
+    assert ev.ranges == [] and "unrelated_range_ignored" in ev.flags
 
 
 # ---------------------------------------------------------------- regions
@@ -164,24 +187,89 @@ def test_multi_day_range(built):
 def test_from_to_range_and_start_only(built):
     r = built.loc["elasticsearch-us-east-1|1614293418"]  # "From 4:06 AM to 5:15 PM PST"
     assert r.start_time == T("2021-02-25 12:06") and r.end_time == T("2021-02-26 01:15")
-    r = built.loc["ec2-ap-east-1|1623995010"]  # "Beginning at 12:58 PM UTC+8 ... 03:58 PM UTC+8"
-    assert r.start_time == T("2021-06-18 04:58") and r.end_time == T("2021-06-18 07:58")
+    # "Beginning at 12:58 PM UTC+8 ... by 03:58 PM UTC+8, the vast majority ... recovered": a
+    # partial-recovery milestone, so the end is the last notification, flagged.
+    r = built.loc["ec2-ap-east-1|1623995010"]
+    assert r.start_time == T("2021-06-18 04:58") and r.end_time == r.last_notification
+    assert r.time_source == "text+notification" and "end_not_stated" in r.time_flags
 
 
 def test_global_services(built):
     r = built.loc["chime|1502160714"]
     assert (r.regions, r.location_source, r.scope) == ("", "none", "unspecified")
-    r = built.loc["iam|1599168415"]  # "affecting IAM globally"
+    r = built.loc["iam|1599168415"]  # resolution: "... affecting IAM globally"
     assert r.regions == "" and r.scope == "global"
     r = built.loc["management-console|1556210754"]  # region only in text, URL ignored
     assert r.regions == "us-east-1" and r.location_source == "text" and r.scope == "unspecified"
 
 
-def test_several_posts_flag(built):
-    r = built.loc["workdocs-us-west-2|1502691286"]
-    assert "several_posts_in_description" in r.time_flags
+# ---------------------------------------------------------------- review findings (real entries)
 
 
+def test_multi_post_entry_split(built):
+    # workdocs-us-west-2 2017-08: one entry, two <h4> posts with their own updates and resolution.
+    a, b = built.loc["workdocs-us-west-2|1502691286#p1"], built.loc["workdocs-us-west-2|1502691286#p2"]
+    assert a.title == "[RESOLVED] Increased Error Rates" and b.title == "[RESOLVED] Increased Latency"
+    assert (a.start_time, a.end_time) == (T("2017-08-13 17:54"), T("2017-08-13 20:35"))
+    assert (b.start_time, b.end_time) == (T("2017-08-14 03:33"), T("2017-08-14 09:24"))
+    assert a.first_notification == T("2017-08-13 19:30") and b.first_notification == T("2017-08-14 06:14")
+    assert "Increased Latency" not in a.description and "Increased Error Rates" not in b.description
+    assert "workdocs-us-west-2|1502691286" not in built.index
+
+
+def test_follow_up_post_is_not_an_incident(built):
+    # "[RESOLVED] Additional Information" (Nov 28) only links the Kinesis PES of Nov 25.
+    assert "kinesis-us-east-1|1606310100" not in built.index
+    r = built.loc["kinesis-us-east-1|1606314960"]
+    assert built.attrs["stats"]["follow_ups_attached"] == ["kinesis-us-east-1|1606310100 -> kinesis-us-east-1|1606314960"]
+    assert (r.start_time, r.end_time) == (T("2020-11-25 13:15"), T("2020-11-26 07:10"))
+    assert r.title == "[RESOLVED] Increased API Error Rates" and "has_follow_up_post" in r.time_flags
+    assert "Between 5:15 AM and 11:10 PM PST" in r.description and "share more information" in r.description
+
+
+def test_labelled_onset_and_recurrence_envelope(built):
+    # "Beginning at 12:35 PM PDT ... At 3:41 PM PDT, error rates had returned to normal ...
+    #  Between 4:12 PM and 4:38 PM PDT, we experienced an increase in error rates once again"
+    r = built.loc["sso-us-east-1|1658178914"]
+    assert (r.start_time, r.end_time) == (T("2022-07-18 19:35"), T("2022-07-18 23:38"))
+    assert "recurrence_envelope" in r.time_flags and r.time_source == "text"
+
+
+def test_partial_recovery_does_not_end_incident(built):
+    # "By 12:30 PM, the majority of the impaired WorkSpaces had been recovered ... We continue to work"
+    r = built.loc["workspaces-us-east-1|1567259752"]
+    assert r.start_time == T("2019-08-31 13:15") and r.end_time == r.last_notification == T("2019-08-31 21:02")
+    assert "end_not_stated" in r.time_flags
+    # "By 11:55 AM, 1% of instances in the affected AZ were still experiencing connectivity issues"
+    r = built.loc["rds-us-east-1|1567260966"]
+    assert r.start_time == T("2019-08-31 12:40") and r.end_time == r.last_notification
+
+
+def test_full_recovery_clause_ends_incident(built):
+    # "At 2:45 PM, some ... began to see recovery and by 3:35 PM, all affected ... had fully recovered"
+    r = built.loc["elb-us-west-2|1630435612"]
+    assert (r.start_time, r.end_time) == (T("2021-08-31 17:58"), T("2021-08-31 22:35")) and r.time_source == "text"
+
+
+def test_workaround_and_cause_regions_ignored(built):
+    # "to access the US-WEST-2 console, try https://us-west-2.console..." -> only US-EAST-1
+    r = built.loc["management-console|1638894176"]
+    assert r.regions == "us-east-1" and r.scope == "unspecified"
+    # CloudFront "... due to the ACM issue in US-EAST-1": the cause's region, not CloudFront's
+    r = built.loc["cloudfront|1625000294"]
+    assert (r.regions, r.location_source, r.scope) == ("", "none", "unspecified")
+    # IAM "potential impact in multiple regions" in early notices only
+    r = built.loc["iam|1591943413"]
+    assert (r.regions, r.scope) == ("", "unspecified")
+
+
+def test_explicit_scope_overrides_regional_key(built):
+    r = built.loc["certificatemanager-us-east-1|1580774436"]  # "delays in issuance ... globally"
+    assert r.regions == "us-east-1" and r.scope == "global"
+    r = built.loc["elasticbeanstalk-us-east-1|1640158400"]  # "impacted ... in multiple regions"
+    assert r.scope == "multi_region"
+    r = built.loc["iam|1629996723"]  # region list in the resolution
+    assert r.regions == "af-south-1;ap-east-1;eu-south-1;me-south-1" and r.scope == "multi_region"
 def test_description_keeps_update_times(built):
     d = built.loc["rds-ap-northeast-1|1566537770"].description
     assert d.startswith("10:22 PM PDT ") and "\nAug 23, 6:19 AM PDT " in d and "<" not in d

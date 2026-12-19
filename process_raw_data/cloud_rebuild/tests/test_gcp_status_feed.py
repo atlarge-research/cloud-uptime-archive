@@ -118,8 +118,10 @@ def test_feed_field_multi_region_location(df):
 
 
 def test_empty_feed_fields_fall_back_to_text_global_title(df):
-    r = df.loc["6PM5mNd43NbMqjCZ5REh"]  # fields present but [] ; title 'Global: ...'
-    assert (r.regions, r.scope, r.location_source) == ("", "global", "text")
+    # fields present but [] ; title 'Global: ...'; report lists 'Regions/Zones: us-central, europe-west1, global'
+    r = df.loc["6PM5mNd43NbMqjCZ5REh"]
+    assert (r.regions, r.scope, r.location_source) == ("europe-west1", "global", "text")
+    assert "global_from_title" in r.time_flags
 
 
 def test_text_zone_maps_to_region(df):
@@ -129,8 +131,15 @@ def test_text_zone_maps_to_region(df):
 
 
 def test_no_location_is_unspecified(df):
-    r = df.loc["zall/20013"]
+    r = df.loc["cloud-networking/18012"]  # 'Global Loadbalancers' is a product name, not a scope
     assert (r.regions, r.scope, r.location_source) == ("", "unspecified", "none")
+
+
+def test_global_outage_statement(df):
+    # report: 'Google Cloud Platform and Google Workspace experienced a global outage ...'
+    r = df.loc["zall/20013"]
+    assert (r.regions, r.scope, r.location_source) == ("", "global", "text")
+    assert "global_from_text" in r.time_flags
 
 
 def test_pull_used_when_feed_lacks_fields():
@@ -178,8 +187,10 @@ def test_text_window_differs_flag(df):
 
 def test_text_window_from_fixture_records():
     _, _, recs = doc("v5_first_new_format")
+    # labelled 'Incident Start: 2020-12-14 03:45 / Incident End: 04:35' (US/Pacific) wins over the
+    # summary sentence 'On Monday 14 December, 2020 from 03:46 to 04:33 US/Pacific'
     s, e, form, _ = gc.text_window(next(r for r in recs if r["id"] == "cFXPsFUnUELR8U2bQeGz"))
-    assert (s, e, form) == (ts("2020-12-14 11:46"), ts("2020-12-14 12:33"), "on_date_from_to")
+    assert (s, e, form) == (ts("2020-12-14 11:45"), ts("2020-12-14 12:35"), "incident_start_end")
     _, _, recs = doc("v3_old_last")
     s, e, _, _ = gc.text_window(recs[0])
     assert (s, e) == (ts("2018-07-17 19:17"), ts("2018-07-17 19:49"))  # PDT = UTC-7
@@ -212,3 +223,143 @@ def test_window_in_text(text, expected):
         assert w is None
     else:
         assert (w[0], w[1]) == (ts(expected[0]), ts(expected[1]))
+
+
+
+# --- review fixes: real final records (tests/fixtures/gcp_status_feed/final_records.json) ----
+
+FINAL = json.loads((FIX / "final_records.json").read_text())
+
+
+def final(*keys):
+    """build_from_docs on the final versions of the given incidents (one doc per version)."""
+    by_version = {}
+    for k in keys:
+        f = FINAL[k]
+        by_version.setdefault(f["sha1"], (f["first_seen"], f["last_seen"], []))[2].append(f["record"])
+    return g.build_from_docs(list(by_version.values())).set_index("incident_id", drop=False)
+
+
+def rec(key):
+    return FINAL[key]["record"]
+
+
+def test_text_regions_skip_negated_mention():
+    # 'Current estimated delays in the following regions: 2.3h us-west1, 1.8h us-east1.
+    #  us-central1 should not be impacted.'  (google-stackdriver/21002, new id RD6r1Q...)
+    r = final("google-stackdriver/21002").loc["RD6r1QSBrxeKUW58g4pC"]
+    assert (r.regions, r.scope, r.location_source) == ("us-east1;us-west1", "multi_region", "text")
+
+
+def test_text_regions_skip_outside_clause():
+    # only mention: 'would not accept new tasks in regions outside us-central1 and europe-west1'
+    r = final("appengine/18003").loc["appengine/18003"]
+    assert (r.regions, r.scope, r.location_source) == ("", "unspecified", "none")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("The issue is resolved for all regions except europe-west1.", []),
+    ("Workaround: move workloads to us-east1.", []),
+    ("Customers in us-west1 are not affected.", []),
+    ("We are not able to create instances in us-central1-a.", ["us-central1"]),
+    ("Locations:\n* asia-east2\n* us-central1\nWe apologize.", ["asia-east2", "us-central1"]),
+    ("Run: gcloud compute instances describe x --zone us-central1-a", []),
+])
+def test_impacted_regions(text, expected):
+    assert gc.impacted_regions(text)[0] == expected
+
+
+def test_merged_post_dropped_and_attached_to_target():
+    out = final("eRgqHQLkbb87LA13Z9wB", "PtQCvMMdqsRLZLbdC11p")  # same doc, same products
+    assert "eRgqHQLkbb87LA13Z9wB" not in out.index
+    t = out.loc["PtQCvMMdqsRLZLbdC11p"]
+    assert "merged_from:eRgqHQLkbb87LA13Z9wB" in t.time_flags.split(";")
+    # target times are not widened with the child's
+    assert t.start_time == ts("2024-06-25 18:58:00")
+    assert gc.merged_into(rec("eRgqHQLkbb87LA13Z9wB")) == "PtQCvMMdqsRLZLbdC11p"
+    assert gc.merged_into(rec("PtQCvMMdqsRLZLbdC11p")) is None
+
+
+def test_merged_post_kept_when_target_missing():
+    r = final("eRgqHQLkbb87LA13Z9wB").loc["eRgqHQLkbb87LA13Z9wB"]
+    assert "merged_target_missing" in r.time_flags
+
+
+def test_global_title_overrides_feed_region_list():
+    # 'Global: High Memory Issues on GCE Windows VMs ...' with feed fields listing regions only
+    r = final("pZF1y9HXi6LpyKDuCDf7").loc["pZF1y9HXi6LpyKDuCDf7"]
+    assert r.scope == "global" and r.location_source == "feed_field"
+    assert "us-central1" in r.regions.split(";")  # listed regions kept
+    assert "global_from_title" in r.time_flags
+
+
+def test_globally_statement_in_text():
+    # 'approximately 1% of publish operations globally (15% publish operations in asia-northeast2)'
+    r = final("cloud-pubsub/19001").loc["cloud-pubsub/19001"]
+    assert r.scope == "global" and "global_from_text" in r.time_flags
+    assert gc.global_assertion("Creations failing globally for some versions", "") == ""  # partial
+    assert gc.global_assertion("Issue with Global Load Balancer", "") == ""  # product name
+
+
+def test_text_window_ignores_product_bullet():
+    # report bullet '* **Google Cloud Storage:** On Tuesday, 19 July 2022 between 07:18 and 08:54 US/Pacific'
+    # must not be used; the labelled 'Incident Start: 2022-07-19 06:33 / End: 2022-07-20 21:20' is.
+    f, l, recs = doc("v6_new_2022")
+    r = next(x for x in recs if x["id"] == "fmEL9i2fArADKawkZAa2")
+    s, e, form, _ = gc.text_window(r)
+    assert (s, e, form) == (ts("2022-07-19 13:33"), ts("2022-07-21 04:20"), "incident_start_end")
+    newest = gc.plain_text(gc.updates_of(r)[-1]["text"])
+    assert "Google Cloud Storage:** On Tuesday, 19 July 2022 between 07:18 and 08:54" in newest
+    s2, e2, _, _ = gc.window_in_text(newest)  # summary sentence of the full report
+    assert (s2, e2) == (ts("2022-07-19 13:33"), ts("2022-07-21 04:20"))
+
+
+def test_text_window_envelope_of_impact_windows():
+    # 'Impact Window #1/#2/#3' labelled pairs: Apr 1 03:30 ... Apr 3 05:30 US/Pacific
+    s, e, form, _ = gc.text_window(rec("EtHubEVR7CQBHiRMnViw"))
+    assert (s, e, form) == (ts("2023-04-01 10:30"), ts("2023-04-03 12:30"), "incident_start_end_envelope")
+    r = final("EtHubEVR7CQBHiRMnViw").loc["EtHubEVR7CQBHiRMnViw"]
+    assert "text_window_differs" not in r.time_flags
+
+
+def test_text_window_rejects_dst_gaps_and_overlaps():
+    hdr = "(All Times US/Pacific)\n"
+    amb = hdr + "Incident Start: 3 November 2024 01:10\nIncident End: 3 November 2024 03:00"
+    gap = hdr + "Incident Start: 10 March 2024 02:10\nIncident End: 10 March 2024 04:00"
+    assert gc.window_in_text(amb) is None and gc.window_in_text(gap) is None
+    ok = hdr + "Incident Start: 10 March 2024 03:10\nIncident End: 10 March 2024 04:00"
+    assert gc.window_in_text(ok)[0] == ts("2024-03-10 10:10")  # PDT after the change
+
+
+def test_html_cleanup_keeps_literal_angle_brackets():
+    d = final("DKBd4bk1U3ei8iBUBMQo").loc["DKBd4bk1U3ei8iBUBMQo"].description
+    assert "version < 2.1\nWorkaround: Retry creation or create newer (>=2.1) Composer version" in d
+    d = final("cloud-networking/17002").loc["cloud-networking/17002"].description
+    assert "--instances=<instance1,instance2,...> --project=<your_project> --region=<region>" in d
+    assert gc.plain_text("a <b>bold</b> &amp; <br>b") == "a bold &\nb"
+
+
+def test_notification_clock_consistent():
+    # created 10:11:23, only update 10:11:15: first/last notification both from the earliest clock
+    r = final("EdoHcVkqXbPQmz3qYtqb").loc["EdoHcVkqXbPQmz3qYtqb"]
+    assert r.first_notification == ts("2021-06-11 10:11:15") <= r.last_notification
+    assert "last_notification_before_first" not in r.time_flags
+
+
+def test_start_after_first_notice_flagged():
+    # begin 2019-04-20 01:00Z although the 2019-04-19 04:20Z update says mitigation is in place
+    r = final("google-stackdriver/19002").loc["google-stackdriver/19002"]
+    assert r.start_time == ts("2019-04-20 01:00")  # not corrected
+    assert "start_after_first_notice" in r.time_flags
+
+
+def test_link_eras_reports_snapshot_times():
+    scans = [[("a/1", "old", ts("2021-01-01"), "X", True)], [("b/1", "old", ts("2021-01-02"), "Y", True)],
+             [("idnew", "new", ts("2021-01-01"), "X", True)]]
+    vers = pd.DataFrame({"first_seen": [ts("2021-04-01"), ts("2021-04-02"), ts("2021-04-20")],
+                         "last_seen": [ts("2021-04-01"), ts("2021-04-19"), ts("2021-04-20")]})
+    assert g.link_eras(scans, vers) == {}  # no (begin, service) match with the last old version
+    scans[2] = [("idnew", "new", ts("2021-01-02"), "Y", True)]
+    assert g.link_eras(scans, vers) == {"idnew": "b/1"}
+    with pytest.raises(ValueError, match="2021-04-19"):
+        g.link_eras([scans[1], [("x", "new", ts("2021-01-02"), "Y", True)], scans[1]], vers)

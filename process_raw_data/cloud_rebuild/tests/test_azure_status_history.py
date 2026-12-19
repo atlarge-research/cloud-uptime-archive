@@ -12,11 +12,7 @@ FX = Path(__file__).parent / "fixtures" / "azure_status_history"
 
 def _items(name):
     html = (FX / name).read_text(encoding="utf-8")
-    return [
-        {"post_date": it.post_date, "title": it.title, "tid": it.tracking_id, "text": it.text, "layout": it.layout,
-         "key": (it.post_date, ac.title_key(it.title))}
-        for it in ac.parse_history_html(html)
-    ]
+    return [ash.item_dict(it) for it in ac.parse_history_html(html)]
 
 
 def ts(s):
@@ -75,7 +71,7 @@ def test_link_versions_flip_flop_and_missing_doc():
 def test_tracking_ids_never_merged_when_different():
     def item(tid, title):
         return {"post_date": dt.date(2024, 7, 13), "title": title, "tid": tid, "text": "", "layout": "new",
-                "key": (dt.date(2024, 7, 13), ac.title_key(title))}
+                "key": (dt.date(2024, 7, 13), ac.title_key(title)), "start": None, "end": None}
     parsed = {"a": [item("AAAA-111", "Storage - East US")], "b": [item("BBBB-222", "Compute - East US")]}
     incs = ash.link_versions([(ts("2024-07-13 01:00"), "a"), (ts("2024-07-13 02:00"), "b")], parsed)
     assert len(incs) == 2
@@ -84,13 +80,105 @@ def test_tracking_ids_never_merged_when_different():
 def test_merge_same_window_reposted():
     def inc(title, date, fs, ls, text):
         it = {"post_date": date, "title": title, "tid": "", "text": text, "layout": "old", "key": (date, ac.title_key(title))}
-        return {"first_seen": ts(fs), "last_seen": ts(ls), "n_snapshots": 1, "tids": set(), "titles": [title], "item": it}
+        return {"first_seen": ts(fs), "last_seen": ts(ls), "n_snapshots": 1, "tids": set(), "titles": [title], "item": it,
+                "versions": []}
     txt = "Summary of impact: Between 22:48 UTC on 08 Nov 2018 and 13:30 UTC on 09 Nov 2018, a subset of customers"
     a = inc("Azure App Service and Functions App - Mitigated", dt.date(2018, 11, 8), "2018-11-09 15:00", "2018-11-29 15:00", txt)
     b = inc("App Service and Azure Functions", dt.date(2018, 11, 9), "2018-11-29 16:00", "2019-02-07 09:00", txt)
     # same window but on the page at the same time: separate posts
-    c = inc("Other post", dt.date(2018, 11, 9), "2018-11-20 00:00", "2018-12-01 00:00", txt)
+    c = inc("Other post", dt.date(2018, 11, 9), "2018-11-20 00:00", "2018-12-01 00:00",
+            "Summary of impact: Between 22:48 UTC on 08 Nov 2018 and 13:30 UTC on 09 Nov 2018, Storage accounts in West Europe were unreachable and requests failed.")
     out = ash.merge_same_window([a, b])
     assert len(out) == 1 and out[0]["item"]["title"] == "App Service and Azure Functions"
     assert out[0]["first_seen"] == ts("2018-11-09 15:00")
     assert len(ash.merge_same_window([a, c])) == 2
+
+
+# ---- review regressions (real snapshots, trimmed to the posts concerned) ----
+
+def test_b1_unrelated_replacement_on_same_date_is_not_an_edit():
+    """2018-10-25 00:00 shows 'Azure Machine Learning Studio Web Service' (10/24); at 01:00 the only
+    10/24 post is 'Networking in West US' (22:40-00:03). Same date, one out / one in, but nothing in
+    common: two incidents."""
+    a, b = "b1_20181025T000001.html", "b1_20181025T010001.html"
+    parsed = {a: _items(a), b: _items(b)}
+    incs = ash.link_versions([(ts("2018-10-25 00:00:01"), a), (ts("2018-10-25 01:00:01"), b)], parsed)
+    titles = sorted(i["item"]["title"] for i in incs)
+    assert titles == ["Azure Machine Learning Studio Web Service", "Networking in West US"]
+    net = [i for i in incs if i["item"]["title"] == "Networking in West US"][0]
+    assert net["first_seen"] == ts("2018-10-25 01:00:01")
+
+
+def test_b2_cause_time_is_not_impact_start_and_earlier_window():
+    """RCA - South Central US: 'At 08:42 UTC, lightning caused ...' is the cause (Summary of event);
+    'Customer impact began at approximately 09:29 UTC' is the start; end 08:40 UTC 7 Sep."""
+    a, b = "b2_20180911T000001.html", "b2_20181203T090002.html"
+    parsed = {a: _items(a), b: _items(b)}
+    incs = ash.link_versions([(ts("2018-09-11 00:00:01"), a), (ts("2018-12-03 09:00:02"), b)], parsed)
+    assert len(incs) == 1  # compatible impact windows: same incident
+    r = ash.build_rows(incs).iloc[0]
+    assert r["title"] == "RCA - South Central US"
+    assert r["start_time"] == ts("2018-09-04 09:29") and r["end_time"] == ts("2018-09-07 08:40")
+    # without the explicit end sentence in the RCA, the earlier version's window supplies the end
+    final = dict(incs[0]["item"])
+    final["text"] = final["text"].replace("full mitigation was not until", "work continued until")
+    tf = ac.time_fields(final["text"], final["post_date"])
+    assert tf["start_time"] == ts("2018-09-04 09:29") and tf["end_time"] is None
+    tf2, fl = ash.fill_from_earlier(tf, incs[0]["versions"])
+    assert tf2["end_time"] == ts("2018-09-07 08:40") and fl == ["end_from_earlier_version"]
+
+
+def test_s1_verbatim_copy_under_two_titles_is_one_incident():
+    f = "s1_20181214T060001.html"
+    items = _items(f)
+    vm, de = items
+    incs = [
+        {"first_seen": ts("2018-09-17 22:00:01"), "last_seen": ts("2018-12-14 06:00:01"), "n_snapshots": 1,
+         "tids": set(), "titles": [vm["title"]], "item": vm, "versions": []},
+        {"first_seen": ts("2018-10-05 22:00:01"), "last_seen": ts("2018-12-14 06:00:01"), "n_snapshots": 1,
+         "tids": set(), "titles": [de["title"]], "item": de, "versions": []},
+    ]
+    out = ash.merge_same_window(incs)
+    assert len(out) == 1
+    rows = ash.build_rows(out)
+    r = rows.iloc[0]
+    assert r["title"] == "Virtual Machines - Metrics Unavailable"
+    assert "Also posted as: Metrics Missing - Germany" in r["description"]
+    assert "merged_reposts" in r["time_flags"]
+
+
+def test_s1_group_guard_blocks_bridge_between_tracking_ids():
+    txt = "Summary of impact: Between 10:00 and 12:00 UTC on 01 Oct 2019, customers in West Europe failed."
+    def inc(tid, title, fs, ls):
+        it = {"post_date": dt.date(2019, 10, 1), "title": title, "tid": tid, "text": txt, "layout": "old",
+              "key": (dt.date(2019, 10, 1), ac.title_key(title))}
+        return {"first_seen": ts(fs), "last_seen": ts(ls), "n_snapshots": 1, "tids": {tid} - {""},
+                "titles": [title], "item": it, "versions": []}
+    a = inc("AAAA-111", "Storage - West Europe", "2019-10-01 12:00", "2019-10-02 00:00")
+    x = inc("", "Storage - West Europe", "2019-10-01 13:00", "2019-10-01 20:00")
+    b = inc("BBBB-222", "Storage - West Europe", "2019-10-02 01:00", "2019-10-03 00:00")
+    out = ash.merge_same_window([a, x, b])
+    assert len(out) == 2
+    assert all(len(o["tids"]) <= 1 for o in out)
+
+
+def test_s7_invalid_pages_are_unavailable_not_empty():
+    for name in ("s7_invalid_de916ebd.html", "s7_invalid_e492e28a.html"):
+        status, items = ash.parse_raw((FX / name).read_bytes())
+        assert (status, items) == ("invalid", None)
+    status, items = ash.parse_raw((FX / "old_20181204T060001.html").read_bytes())
+    assert status == "parsed" and len(items) == 3
+    # an unavailable snapshot between two versions does not end or re-link anything
+    a, b = "old_20181204T060001.html", "old_20181206T220001.html"
+    parsed = {a: _items(a), b: _items(b), "bad": None}
+    incs = ash.link_versions([(ts("2018-12-04 06:00"), a), (ts("2018-12-05 00:00"), "bad"), (ts("2018-12-06 22:00"), b)], parsed)
+    assert len(incs) == 3
+
+
+def test_post_date_flags_are_kept():
+    it = ac.HistoryItem(dt.date(2018, 12, 4), "X", "X", "", "Summary of impact: Between 01:00 and 02:00 UTC on 04 Dec 2018, a", "old",
+                        ["post_month_mismatch"])
+    d = ash.item_dict(it)
+    inc = {"first_seen": ts("2018-12-04"), "last_seen": ts("2018-12-04"), "n_snapshots": 1, "tids": set(),
+           "titles": ["X"], "item": d, "versions": []}
+    assert "post_month_mismatch" in ash.build_rows([inc]).iloc[0]["time_flags"]

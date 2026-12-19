@@ -9,8 +9,8 @@ Both eras put one product per record (a multi-product outage is several records)
 """
 
 import ast
-import html
 import re
+from html.parser import HTMLParser
 
 import pandas as pd
 
@@ -37,7 +37,6 @@ REGION_RE = re.compile(
     r"(?:-([a-z]))?(?![\w-])"
 )
 GLOBAL_TITLE_RE = re.compile(r"^\s*global\s*:", re.I)
-TAG_RE = re.compile(r"<[^>]+>")
 WS_RE = re.compile(r"[ \t\r\f\v]+")
 
 
@@ -62,14 +61,63 @@ def incident_key(rec: dict) -> str:
     return f"{rec['service_key']}/{rec['number']}"
 
 
+# Real HTML tags that may be dropped. Anything else that looks like a tag (`<your_project>`,
+# `<instance1,instance2,...>`) is plain text and is kept verbatim, as are lone '<' / '>'.
+HTML_TAGS = frozenset("a abbr b blockquote br code div em font h1 h2 h3 h4 h5 h6 hr i img li ol p pre "
+                      "small span strong sub sup table tbody td th thead tr u ul".split())
+BLOCK_TAGS = frozenset("br div h1 h2 h3 h4 h5 h6 hr li p pre tr".split())
+
+
+class _Text(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+
+    def _tag(self, tag, verbatim):
+        if tag in HTML_TAGS:
+            if tag in BLOCK_TAGS:
+                self.out.append("\n")
+        else:
+            self.out.append(verbatim)
+
+    def handle_starttag(self, tag, attrs):
+        self._tag(tag, self.get_starttag_text())
+
+    def handle_startendtag(self, tag, attrs):
+        self._tag(tag, self.get_starttag_text())
+
+    def handle_endtag(self, tag):
+        self._tag(tag, f"</{tag}>")
+
+    def handle_data(self, data):
+        self.out.append(data)
+
+    def handle_comment(self, data):
+        self.out.append(f"<!--{data}-->")
+
+    def handle_decl(self, decl):
+        self.out.append(f"<!{decl}>")
+
+    def unknown_decl(self, data):
+        self.out.append(f"<![{data}]>")
+
+    def handle_pi(self, data):
+        self.out.append(f"<?{data}>")
+
+
 def plain_text(text: str) -> str:
-    """Strip HTML tags/entities and trailing spaces; keep line breaks."""
+    """Text of an update: real HTML tags removed (via html.parser), entities decoded, other
+    '<...>' text kept; spaces normalised, line breaks kept."""
     if not text:
         return ""
-    t = html.unescape(TAG_RE.sub("", text)) if "<" in text or "&" in text else text
-    lines = [WS_RE.sub(" ", ln).strip() for ln in t.replace("\r\n", "\n").split("\n")]
-    out = "\n".join(lines)
-    return re.sub(r"\n{3,}", "\n\n", out).strip()
+    t = text.replace("\r\n", "\n").replace("\r", "\n")
+    if "<" in t or "&" in t:
+        p = _Text()
+        p.feed(t)
+        p.close()
+        t = "".join(p.out)
+    lines = [WS_RE.sub(" ", ln).strip() for ln in t.split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def updates_of(rec: dict) -> list[dict]:
@@ -175,19 +223,82 @@ def text_regions(text: str) -> tuple[list[str], list[str]]:
     return sorted(regions), raw
 
 
-def text_location(title: str, desc: str) -> dict:
-    """Rule 3: known GCP region codes named in the text.
+# Text is split into clauses; a region named in a clause counts as impacted only if the clause
+# states impact and contains no negation / exclusion / workaround wording. A clause that is only
+# a list of regions ('* asia-east2', 'asia-east1, asia-east2,') takes the status of the clause
+# before it (lists under 'impacted regions:' headers).
+CLAUSE_SPLIT_RE = re.compile(r"(?<!\bi\.e\.)(?<!\be\.g\.)(?<=[.!?])\s+|\n+|;\s*")
+NEGATION_RE = re.compile(
+    r"(?:\bnot|n't|\bnever)\s+(?:yet\s+)?(?:been\s+|be\s+|being\s+)?(?:impacted|affected|experiencing|seeing|see|observed?)\b"
+    r"|\bno\s+(?:impact|issues?|errors?|longer)\b|\bunaffected\b|\bunimpacted\b|\boutside\b|\bother\s+than\b"
+    r"|\bexcept\b|\bexcluding\b|\bexcluded\b|\bworkarounds?\b|\binstead\b|\balternative(?:ly)?\b|\bfail\s?over\b"
+    r"|\bfailover\b|\bmigrat\w*|\bmove\b|\bmoving\b|\brelocat\w*|\brecommend\w*|\bunless\b", re.I)
+IMPACT_RE = re.compile(
+    r"impact|affect|issue|problem|error|fail|unavailab|outage|disrupt|degrad|latenc|loss|elevated"
+    r"|experienc|unable|not\s+(?:be\s+|being\s+)?able|delay|unreachable|incident|connectivity|slow"
+    r"|time\s?outs?|\b5\d\d\b|5xx|congestion|interrupt|investigat|mitigat|resolved|restor|backlog"
+    r"|\bdown\b|\bdrops?\b|regions?\s*/\s*zones?|\b(?:locations?|regions?|zones?)\s*:", re.I)
+# Clause made only of location-like tokens and separators ('* asia-east2', 'us-central,', 'global').
+_LIST_RE = re.compile(r"(?:[\s*\-•,:()]|\band\b|\bglobal\b|\b[a-z]+-[a-z]+\d*(?:-[a-z])?\b)*", re.I)
 
-    Regions named in the title are used if there are any, else regions named in the
-    update texts. A title starting 'Global:' -> scope global (title regions only). Otherwise scope is
-    regional (one region) or multi_region (several regions listed).
+
+def clauses(text: str) -> list[str]:
+    return [c for c in CLAUSE_SPLIT_RE.split(text or "") if c and c.strip()]
+
+
+def impacted_clause(clause: str, need_impact: bool = True) -> bool:
+    if NEGATION_RE.search(clause):
+        return False
+    return bool(IMPACT_RE.search(clause)) or not need_impact
+
+
+def impacted_regions(text: str, need_impact: bool = True) -> tuple[list[str], list[str]]:
+    """Regions named in clauses that state impact (see impacted_clause)."""
+    regions, raw = set(), []
+    prev_ok = False
+    for c in clauses(text):
+        r, t = text_regions(c)
+        is_list = bool(_LIST_RE.fullmatch(c))
+        ok = prev_ok if is_list else impacted_clause(c, need_impact)
+        if r and ok:
+            regions.update(r)
+            raw += [x for x in t if x not in raw]
+        if not is_list:
+            prev_ok = ok
+    return sorted(regions), raw
+
+
+# Explicit global assertions (not the bare word 'global', which is often a product name such
+# as 'global load balancer' or the Cloud Logging 'global region').
+GLOBAL_ASSERT_RE = re.compile(
+    r"\b(?:impacted|affected|affecting|impacting|failing|unavailable|degraded|disrupted|down"
+    r"|operations|requests|errors|traffic|users|customers|services|outage)\s+globally\b"
+    r"|\bglobally\s+(?:impacted|affected|unavailable|degraded)\b|\bglobal\s+outage\b", re.I)
+# A global statement about only part of the impact ('with some APIs impacted globally').
+PARTIAL_RE = re.compile(r"\b(?:some|a\s+few|few|certain|subset)\b", re.I)
+
+
+def global_assertion(title: str, desc: str) -> str:
+    """'title' for a 'Global:' title tag, 'text' for an explicit global statement, else ''."""
+    if GLOBAL_TITLE_RE.match(title or ""):
+        return "title"
+    for c in clauses(title) + clauses(desc):
+        m = GLOBAL_ASSERT_RE.search(c)
+        if m and not NEGATION_RE.search(c) and not PARTIAL_RE.search(c):
+            return "text"
+    return ""
+
+
+def text_location(title: str, desc: str) -> dict:
+    """Rule 3: known GCP region codes named in text that states impact.
+
+    Title regions are used if there are any (negated title clauses excluded), else regions from
+    impact clauses in the updates. Scope: regional (one region) or multi_region (several).
+    Global scope is decided separately (``global_assertion``).
     """
-    regions, raw = text_regions(title)
-    if GLOBAL_TITLE_RE.match(title or ""):  # regions from the title only
-        return {"regions": ";".join(regions), "location_raw": "; ".join(["Global:"] + raw),
-                "scope": "global", "location_source": "text"}
+    regions, raw = impacted_regions(title, need_impact=False)
     if not regions:
-        regions, raw = text_regions(desc)
+        regions, raw = impacted_regions(desc)
     if regions:
         return {"regions": ";".join(regions), "location_raw": "; ".join(raw),
                 "scope": "regional" if len(regions) == 1 else "multi_region", "location_source": "text"}
@@ -195,12 +306,19 @@ def text_location(title: str, desc: str) -> dict:
 
 
 # --- Impact window stated in the text --------------------------------------------------
-# Only two explicit forms are parsed, and only when a time zone is stated:
-#   A  "Incident Start: 24 May 2022 18:04" + "Incident End: 25 May 2022 12:19", zone inline
-#      or from the report header "(All Times US/Pacific)";
-#   B  "On Tuesday, 17 July 2018, from 12:17 to 12:49 PDT" (also "between .. and ..").
-# B is skipped when it continues with "and (again) from" (several windows) or when the end
-# clock time is before the start clock time (window crosses midnight with only one date).
+# Only incident-level windows with an explicit time zone are parsed:
+#   A  labelled pairs "Incident Start: 24 May 2022 18:04" / "Incident End: 25 May 2022 12:19"
+#      (zone inline or from the report header "(All Times US/Pacific)"). Several pairs in one
+#      update ("Impact Window #1/#2/#3") -> their envelope.
+#   B  summary sentences at the start of a line (not in a product bullet):
+#      "On Tuesday, 17 July 2018, from 12:17 to 12:49 PDT" (also between .. and ..),
+#      "On Tuesday, 19 July 2022 from 06:33 to Wednesday, 20 July 2022 21:20 US/Pacific",
+#      "Between Saturday, 01 April 2023 at 03:30 US/Pacific and Monday, 03 April 2023 at 05:30 US/Pacific".
+#      Several such sentences in one update -> envelope.
+# A (newest update having it) wins over B (newest update having it). B is skipped when it
+# continues with another window ("and again from", ", on 02 April ... between"), when the
+# end clock time is before the start with one date, and local times that do not exist or are
+# ambiguous at a DST change are rejected.
 
 MONTHS = {m: i for i, ms in enumerate(
     [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",),
@@ -210,18 +328,27 @@ _DATE = (r"\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Z][a-z]+,?\s+\d{4}"
          r"|[A-Z][a-z]+\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}")
 _ZONE = r"US/\s?Pacific(?:\s+Time)?|Pacific\s+Time|PDT|PST|PT|UTC|GMT"
 _WEEKDAY = r"(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)?"
-_A_RE = {k: re.compile(rf"Incident {k}:\**\s*(?P<date>{_DATE}),?\s*(?:at\s+)?(?P<t>\d{{1,2}}:\d{{2}})"
+_HM = r"\d{1,2}:\d{2}"
+_A_RE = {k: re.compile(rf"Incident {k}:\**\s*(?P<date>{_DATE}),?\s*(?:at\s+)?(?P<t>{_HM})"
                        rf"(?:\s*(?P<z>{_ZONE})(?![A-Za-z]))?") for k in ("Start", "End")}
 _A_HEADER = re.compile(r"\(All times (?:in )?(?P<z>[^)]*)\)", re.I)
-_B_RE = re.compile(rf"\bOn\s+{_WEEKDAY}(?P<date>{_DATE}),?\s+(?:from|between)\s+(?P<t1>\d{{1,2}}:\d{{2}})"
-                   rf"\s*(?:to|and|until|-)\s*(?P<t2>\d{{1,2}}:\d{{2}})\s*(?P<z>{_ZONE})(?![A-Za-z])", re.I)
-_B_MORE = re.compile(r"\s*(?:time)?\s*,?\s*and\s+(?:again\s+)?from\b", re.I)
+# one date: On <date>, from|between t1 to|and t2 <zone>
+_B1_RE = re.compile(rf"On\s+{_WEEKDAY}(?P<d1>{_DATE}),?\s+(?:from|between)\s+(?P<t1>{_HM})"
+                    rf"\s*(?:to|and|until|-)\s*(?P<t2>{_HM})\s*(?P<z>{_ZONE})(?![A-Za-z])", re.I)
+# two dates: On <d1> from t1 [zone] to <d2> t2 <zone> / Between|From <d1> [at] t1 [zone] and|to <d2> [at] t2 <zone>
+_B2_RE = re.compile(
+    rf"(?:On\s+{_WEEKDAY}(?P<d1a>{_DATE}),?\s+from\s+(?P<t1a>{_HM})"
+    rf"|(?:Between|From)\s+{_WEEKDAY}(?P<d1b>{_DATE}),?\s+(?:at\s+)?(?P<t1b>{_HM}))"
+    rf"(?:\s*(?:{_ZONE})(?![A-Za-z]))?\s*,?\s+(?:to|and|until|through)\s+{_WEEKDAY}(?P<d2>{_DATE}),?\s+"
+    rf"(?:at\s+)?(?P<t2>{_HM})\s*(?P<z>{_ZONE})(?![A-Za-z])", re.I)
+_B_MORE = re.compile(r"\s*(?:time)?\s*,?\s*(?:and\s+)?(?:again\s+)?(?:from|on|between)\b", re.I)
+_LINE_LABEL = re.compile(r"[#*\s]*(?:issue summary|summary|description|detailed description of impact)\s*:?[*\s]*", re.I)
 
 
 def _zone(z: str | None):
-    """Zone text -> tzinfo. US/Pacific & Pacific Time use the DST-aware zone; abbreviations are fixed."""
+    """Zone text -> zone. US/Pacific, Pacific Time, PT -> America/Los_Angeles (DST-aware);
+    PDT/PST/UTC/GMT are fixed offsets."""
     from datetime import timedelta, timezone
-    from zoneinfo import ZoneInfo
     if not z:
         return None
     z = re.sub(r"\s+", " ", z).strip().upper()
@@ -231,8 +358,8 @@ def _zone(z: str | None):
         return timezone(timedelta(hours=-8))
     if z in ("UTC", "GMT"):
         return timezone.utc
-    if z in ("PT",) or "PACIFIC" in z:
-        return ZoneInfo("America/Los_Angeles")
+    if z == "PT" or "PACIFIC" in z:
+        return "America/Los_Angeles"
     return None
 
 
@@ -253,42 +380,115 @@ def _date(s: str):
 
 
 def _ts(date: str, hhmm: str, tz):
+    """Local date + HH:MM in zone -> UTC. NaT if unparseable, or nonexistent/ambiguous (DST)."""
     ymd = _date(date)
     if ymd is None or tz is None:
         return pd.NaT
     h, mi = map(int, hhmm.split(":"))
     try:
-        return pd.Timestamp(year=ymd[0], month=ymd[1], day=ymd[2], hour=h, minute=mi, tz=tz).tz_convert("UTC")
-    except ValueError:
+        naive = pd.Timestamp(year=ymd[0], month=ymd[1], day=ymd[2], hour=h, minute=mi)
+        if isinstance(tz, str):
+            return naive.tz_localize(tz, ambiguous="raise", nonexistent="raise").tz_convert("UTC")
+        return naive.tz_localize(tz).tz_convert("UTC")
+    except Exception:  # invalid date, or pandas AmbiguousTimeError / NonExistentTimeError
         return pd.NaT
 
 
-def window_in_text(text: str):
-    """(start_utc, end_utc, form, raw) for an explicit impact window in one update text, else None."""
-    a_s, a_e = _A_RE["Start"].search(text or ""), _A_RE["End"].search(text or "")
-    if a_s and a_e:
-        header = _A_HEADER.search(text)
-        hz = header and _zone(re.sub(r"(?i)\s*(daylight|standard)?\s*time$", "", header["z"]))
-        s = _ts(a_s["date"], a_s["t"], _zone(a_s["z"]) or hz)
-        e = _ts(a_e["date"], a_e["t"], _zone(a_e["z"]) or hz)
-        if pd.notna(s) and pd.notna(e) and e >= s:
-            return s, e, "incident_start_end", f"{a_s.group(0)} | {a_e.group(0)}"
-    for m in _B_RE.finditer(text or ""):
-        if _B_MORE.match(text, m.end()):
+def _labelled_windows(text: str) -> list[tuple]:
+    """Form A: every Incident Start/End pair, in order."""
+    header = _A_HEADER.search(text)
+    hz = _zone(re.sub(r"(?i)\s*(daylight|standard)?\s*time$", "", header["z"])) if header else None
+    starts, ends = list(_A_RE["Start"].finditer(text)), list(_A_RE["End"].finditer(text))
+    if not starts or len(starts) != len(ends):
+        return []
+    out = []
+    for a, b in zip(starts, ends):
+        if b.start() < a.end():
+            return []
+        s = _ts(a["date"], a["t"], _zone(a["z"]) or hz)
+        e = _ts(b["date"], b["t"], _zone(b["z"]) or hz)
+        if pd.isna(s) or pd.isna(e) or e < s:
+            return []
+        out.append((s, e, f"{a.group(0)} | {b.group(0)}"))
+    return out
+
+
+def _at_line_start(text: str, pos: int) -> bool:
+    """True if nothing but an optional section label ('**Summary:**', '## Description')
+    precedes pos on its line, i.e. the sentence is not inside a product bullet."""
+    prefix = text[text.rfind("\n", 0, pos) + 1:pos].strip()
+    return prefix == "" or bool(_LINE_LABEL.fullmatch(prefix))
+
+
+def _summary_windows(text: str) -> list[tuple]:
+    """Form B: summary sentences at the start of a line."""
+    out = []
+    for m in _B2_RE.finditer(text):
+        if not _at_line_start(text, m.start()) or _B_MORE.match(text, m.end()):
             continue
         tz = _zone(m["z"])
+        d1, t1 = (m["d1a"], m["t1a"]) if m["d1a"] else (m["d1b"], m["t1b"])
+        s, e = _ts(d1, t1, tz), _ts(m["d2"], m["t2"], tz)
+        if pd.notna(s) and pd.notna(e) and e >= s:
+            out.append((s, e, m.group(0)))
+    for m in _B1_RE.finditer(text):
+        if not _at_line_start(text, m.start()) or _B_MORE.match(text, m.end()):
+            continue
         if tuple(map(int, m["t2"].split(":"))) < tuple(map(int, m["t1"].split(":"))):
             continue
-        s, e = _ts(m["date"], m["t1"], tz), _ts(m["date"], m["t2"], tz)
+        tz = _zone(m["z"])
+        s, e = _ts(m["d1"], m["t1"], tz), _ts(m["d1"], m["t2"], tz)
         if pd.notna(s) and pd.notna(e):
-            return s, e, "on_date_from_to", m.group(0)
+            out.append((s, e, m.group(0)))
+    return out
+
+
+def _envelope(ws: list[tuple], form: str):
+    s, e = min(w[0] for w in ws), max(w[1] for w in ws)
+    if len({(w[0], w[1]) for w in ws}) > 1:
+        form += "_envelope"
+    return s, e, form, " || ".join(dict.fromkeys(w[2] for w in ws))
+
+
+def window_in_text(text: str):
+    """(start_utc, end_utc, form, raw) for the incident-level window in one update text, else None."""
+    text = text or ""
+    ws = _labelled_windows(text)
+    if ws:
+        return _envelope(ws, "incident_start_end")
+    ws = _summary_windows(text)
+    if ws:
+        return _envelope(ws, "summary_sentence")
     return None
 
 
 def text_window(rec: dict):
-    """Impact window from the newest update that states one (incident reports are usually last)."""
-    for u in reversed(updates_of(rec)):
-        w = window_in_text(plain_text(u.get("text", "")))
-        if w:
-            return w
+    """Incident-level window: labelled Incident Start/End pairs from the newest update that has
+    them; otherwise a summary sentence from the newest update that has one."""
+    texts = [plain_text(u.get("text", "")) for u in reversed(updates_of(rec))]
+    for t in texts:
+        ws = _labelled_windows(t)
+        if ws:
+            return _envelope(ws, "incident_start_end")
+    for t in texts:
+        ws = _summary_windows(t)
+        if ws:
+            return _envelope(ws, "summary_sentence")
+    return None
+
+
+# --- Posts merged by GCP into another incident ------------------------------------------
+MERGED_RE = re.compile(r"^\s*This incident is being merged with an existing incident", re.I)
+TARGET_RE = re.compile(r"status\.cloud\.google\.com/incidents?/([A-Za-z0-9]{20}|[a-z0-9-]+/\d+)")
+
+
+def merged_into(rec: dict) -> str | None:
+    """Target key if GCP's merge template is the title or the newest update, else None."""
+    ups = updates_of(rec)
+    for t in [rec.get("external_desc") or ""] + ([ups[-1].get("text", "")] if ups else []):
+        if MERGED_RE.match(t):
+            for u in [t] + [u.get("text", "") for u in reversed(ups)]:
+                m = TARGET_RE.search(u)
+                if m:
+                    return m.group(1)
     return None

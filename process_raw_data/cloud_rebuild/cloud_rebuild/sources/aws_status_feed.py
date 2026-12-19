@@ -6,14 +6,16 @@ with one <div><span class="yellowfg">TIME ZONE</span>text</div> per update.
 
 Rules (see output/aws_status_feed.notes.md):
 - Every distinct document version is parsed once; identical entries are parsed once.
-- An entry's update times are anchored on `date`: the first update is the occurrence of
-  its clock time nearest to `date` (in the stated zone); each next update is on the same
-  local day unless the clock goes backwards (then the next day) or a date is written.
-- Entries of the same service with the same first-update time are one incident (AWS
-  re-dated some entries, and current/archive copies can have different `date`s).
-  Text, status and title come from the latest snapshot that contained the incident.
-- start/end from the resolution text (aws_common.times_from_updates), otherwise the first /
-  last update ("notification").
+- An entry with several <h4> posts is split into one post per heading (incident_id ...#p<k>).
+- A post's update times are anchored on `date`: the first update is the occurrence of its
+  clock time nearest to `date` (in the stated zone); each next update is on the same local
+  day unless the clock goes backwards (then the next day) or a date is written.
+- Posts of the same service with the same date, the same first-update time, or the same
+  first-update text <= 30 min apart are one incident. Text, status and title come from the
+  latest snapshot that contained the incident.
+- Pure follow-up posts (only a pointer to a post-event summary) are attached to their incident.
+- start/end from the clause roles in the text (aws_common.times_from_updates), otherwise the
+  first / last update ("notification"). Location from the posting region plus the final account.
 """
 
 from __future__ import annotations
@@ -82,21 +84,46 @@ def anchor_updates(date_utc: datetime, stamps: list[str]) -> tuple[list[tuple[da
     return out, list(dict.fromkeys(flags))
 
 
-def parse_entry(service: str, date: str, description: str) -> dict:
-    date_utc = datetime.fromtimestamp(int(date), timezone.utc)
-    pre, ups = split_updates(description)
-    anchored, flags = anchor_updates(date_utc, [s for s, _ in ups])
+H4_RE = re.compile(r"<h4[^>]*>(.*?)</h4>", re.S | re.I)
+PIR_LINK_RE = re.compile(r"aws\.amazon\.com/message/", re.I)
+INFO_RE = ac.INFO_RE
+
+
+def _post(date_utc: datetime, pre: str, ups: list[tuple[str, str]], raw: str, title: str) -> dict:
+    anchored, flags = anchor_updates(date_utc, [st for st, _ in ups])
     updates = [(a[0], a[1], text) for a, (_, text) in zip(anchored, ups) if a is not None]
     times = [u[0] for u in updates]
-    first = min(times) if times else None
-    last = max(times) if times else None
-    lines = ([pre] if pre else []) + [f"{s} {t}".strip() for s, t in ups]
-    if description.count("<h4") > 1:
-        flags.append("several_posts_in_description")
+    lines = ([pre] if pre else []) + [f"{st} {t}".strip() for st, t in ups]
     return {
-        "first_update": first, "last_update": last, "n_updates": len(ups),
-        "updates": updates, "plain": "\n".join(lines), "parse_flags": flags,
+        "first_update": min(times) if times else None, "last_update": max(times) if times else None,
+        "n_updates": len(ups), "updates": updates, "plain": "\n".join(lines), "parse_flags": flags,
+        "raw": raw, "post_title": title,
     }
+
+
+def parse_posts(date: str, description: str) -> list[dict]:
+    """Description HTML -> one dict per post. A description normally holds one post; some
+    hold several, each under its own <h4> heading with its own updates (WorkDocs 2017-08)."""
+    date_utc = datetime.fromtimestamp(int(date), timezone.utc)
+    parts = H4_RE.split(description)
+    # parts = [before, h4_1, body_1, h4_2, body_2, ...]
+    bodies = [(ac.strip_html(parts[i]), parts[i + 1]) for i in range(1, len(parts) - 1, 2)]
+    bodies = [(t, b) for t, b in bodies if SPAN_RE.search(b)]
+    if len(bodies) < 2:
+        pre, ups = split_updates(description)
+        return [_post(date_utc, pre, ups, description, "")]
+    posts = []
+    for title, body in bodies:
+        pre, ups = split_updates(body)
+        posts.append(_post(date_utc, "\n".join(x for x in (title, pre) if x), ups, body, title))
+    return posts
+
+
+def is_follow_up(post: dict) -> bool:
+    """A post that only points to a post-event summary ('We'd like to share more information
+    about the Kinesis event on Wednesday November 25th. Additional details are available here')."""
+    return (post["n_updates"] == 1 and bool(post["updates"]) and bool(INFO_RE.search(post["updates"][0][2]))
+            and bool(PIR_LINK_RE.search(post["raw"])))
 
 
 # --------------------------------------------------------------------------- versions
@@ -136,38 +163,31 @@ def load_entries() -> pd.DataFrame:
 # --------------------------------------------------------------------------- incidents
 
 
-def _location(service: str, service_name: str, text: str) -> dict:
-    m = re.search(r"\(([^()]*)\)\s*$", service_name)
-    raw = m.group(1) if m else ""
-    reg = ac.service_region(service)
-    if reg:
-        return {"regions": reg, "location_raw": raw, "location_source": "service_id", "scope": "regional"}
-    regs = ac.text_regions(text)
-    scope = ac.text_scope(text)
-    if regs:
-        # Several regions listed -> multi_region. A single region named in the text of a
-        # global service (e.g. "due to the ACM issue in US-EAST-1") does not say that the
-        # impact was limited to it, so the scope stays as the text states it.
-        if scope != "global" and len(regs) > 1:
-            scope = "multi_region"
-        return {"regions": ";".join(regs), "location_raw": ";".join(r.upper() for r in regs),
-                "location_source": "text", "scope": scope or "unspecified"}
-    return {"regions": "", "location_raw": raw, "location_source": "none", "scope": scope or "unspecified"}
-
-
 MERGE_WINDOW = timedelta(minutes=30)
+FOLLOW_UP_WINDOW = timedelta(days=14)
 
 
 def _norm(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
-def group_entries(entries: pd.DataFrame, parsed: list[dict]) -> list[list[int]]:
-    """Entries -> incidents. Two entries of the same service are one incident if they have
-    (a) the same `date`, or (b) the same first-update time, or (c) first updates less than
-    30 min apart with the same first-update text (AWS edited first-update stamps and
-    sometimes posted an entry twice)."""
-    parent = list(range(len(entries)))
+def expand_posts(entries: pd.DataFrame) -> pd.DataFrame:
+    """One row per post: entries with several <h4> posts become several rows (post_no 1, 2, ...;
+    post_no 0 = the entry holds a single post)."""
+    rows = []
+    for r in entries.itertuples(index=False):
+        posts = parse_posts(r.date, r.description)
+        for k, p in enumerate(posts, 1):
+            rows.append({**r._asdict(), "post_no": k if len(posts) > 1 else 0, "parsed": p})
+    return pd.DataFrame(rows)
+
+
+def group_posts(posts: pd.DataFrame) -> list[list[int]]:
+    """Posts -> incidents. Two posts of the same service are one incident if they have
+    (a) the same `date` and post number, or (b) the same first-update time, or (c) first
+    updates at most 30 min apart with the same first-update text (AWS edited first-update
+    stamps and sometimes posted an entry twice)."""
+    parent = list(range(len(posts)))
 
     def find(i):
         while parent[i] != i:
@@ -178,17 +198,19 @@ def group_entries(entries: pd.DataFrame, parsed: list[dict]) -> list[list[int]]:
     def union(i, j):
         parent[find(i)] = find(j)
 
+    parsed = list(posts["parsed"])
     by_key: dict[tuple, int] = {}
-    for i, r in enumerate(entries.itertuples()):
-        for key in (("d", r.service, r.date), ("f", r.service, parsed[i]["first_update"])):
-            if key[2] is None:
+    for i, r in enumerate(posts.itertuples()):
+        first = parsed[i]["first_update"]
+        for key in (("d", r.service, r.date, r.post_no), ("f", r.service, first)):
+            if key[-1] is None:
                 continue
             if key in by_key:
                 union(i, by_key[key])
             else:
                 by_key[key] = i
     by_service: dict[str, list[int]] = defaultdict(list)
-    for i, s in enumerate(entries["service"]):
+    for i, s in enumerate(posts["service"]):
         if parsed[i]["first_update"] is not None:
             by_service[s].append(i)
     for idx in by_service.values():
@@ -199,51 +221,70 @@ def group_entries(entries: pd.DataFrame, parsed: list[dict]) -> list[list[int]]:
                     and _norm(pa["updates"][0][2]) == _norm(pb["updates"][0][2])):
                 union(a, b)
     groups: dict[int, list[int]] = defaultdict(list)
-    for i in range(len(entries)):
+    for i in range(len(posts)):
         groups[find(i)].append(i)
     return list(groups.values())
 
 
-def build(entries: pd.DataFrame) -> pd.DataFrame:
-    parsed = [parse_entry(r.service, r.date, r.description) for r in entries.itertuples()]
-    entries = entries.reset_index(drop=True)
-    entries["first_update"] = [p["first_update"] for p in parsed]
-
-    groups = group_entries(entries, parsed)
-
-    rows = []
-    for idx in groups:
-        service = entries.at[idx[0], "service"]
-        g = entries.loc[idx]
-        # Final version: the entry seen in the latest snapshot; ties -> more updates, later date.
-        order = sorted(idx, key=lambda i: (entries.at[i, "last_seen"], parsed[i]["n_updates"],
-                                           len(entries.at[i, "description"]), entries.at[i, "date"]))
-        fin = order[-1]
-        p, r = parsed[fin], entries.loc[fin]
+def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
+    posts = expand_posts(entries.reset_index(drop=True))
+    parsed = list(posts["parsed"])
+    rows, follow_ups = [], []
+    for idx in group_posts(posts):
+        # Final version: the post seen in the latest snapshot; ties -> more updates, longer text, later date.
+        fin = max(idx, key=lambda i: (posts.at[i, "last_seen"], parsed[i]["n_updates"],
+                                      len(parsed[i]["raw"]), posts.at[i, "date"]))
+        p, r = parsed[fin], posts.loc[fin]
+        g = posts.loc[idx]
+        service = r.service
         flags = list(p["parse_flags"])
         if max(parsed[i]["n_updates"] for i in idx) > p["n_updates"]:
             flags.append("final_version_has_fewer_updates")
         if g["date"].nunique() > 1:
             flags.append("merged_entries_with_different_date")
+        if r.post_no:
+            flags.append("split_from_multi_post_entry")
         tt = ac.times_from_updates(p["updates"])
         start, end, src, tflags = ac.finish_times(tt, p["first_update"], p["last_update"])
-        text_all = p["plain"]
-        rows.append({
+        m = re.search(r"\(([^()]*)\)\s*$", r.service_name)
+        loc = ac.locate(ac.service_region(service), set(), ac.final_account(p["updates"]),
+                        m.group(1) if m else "", earlier=[u[2] for u in p["updates"]])
+        row = {
             "provider": "aws", "source": SOURCE,
-            "incident_id": f"{service}|{r.date}",
+            "incident_id": f"{service}|{r.date}" + (f"#p{r.post_no}" if r.post_no else ""),
             "service_id": service, "service_name": r.service_name,
-            "title": ac.strip_html(r.summary), "description": text_all, "severity_raw": r.status,
+            "title": p["post_title"] or ac.strip_html(r.summary), "description": p["plain"], "severity_raw": r.status,
             "start_time": start, "end_time": end, "time_source": src,
             "time_flags": ";".join(dict.fromkeys(flags + tflags)),
             "first_notification": p["first_update"], "last_notification": p["last_update"],
             "first_seen": g["first_seen"].min(), "last_seen": g["last_seen"].max(),
-            **_location(service, r.service_name, text_all),
-        })
+            **loc,
+        }
+        (follow_ups if is_follow_up(p) else rows).append(row)
     df = pd.DataFrame(rows)
-    # incident_id must be unique: two incidents with the same service and date get a suffix.
-    dup = df.groupby("incident_id").cumcount()
-    df.loc[dup > 0, "incident_id"] = df.loc[dup > 0, "incident_id"] + "#" + (dup[dup > 0] + 1).astype(str)
+    attached, dropped = attach_follow_ups(df, follow_ups)
+    if stats is not None:
+        stats.update(follow_ups_attached=attached, follow_ups_dropped=dropped)
+    assert df["incident_id"].is_unique
     return df.sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+
+
+def attach_follow_ups(df: pd.DataFrame, follow_ups: list[dict]) -> tuple[list[str], list[str]]:
+    """Pure follow-up posts are not incidents. Each is appended to the description of the
+    latest incident of the same service that started at most 14 days before it (its times,
+    title and status are left alone); follow-ups without such an incident are dropped."""
+    attached, dropped = [], []
+    for f in follow_ups:
+        cand = df[(df["service_id"] == f["service_id"]) & (df["first_notification"] <= f["first_notification"])
+                  & (df["first_notification"] >= f["first_notification"] - FOLLOW_UP_WINDOW)]
+        if cand.empty:
+            dropped.append(f["incident_id"])
+            continue
+        i = cand["first_notification"].idxmax()
+        df.at[i, "description"] = df.at[i, "description"] + f"\n[follow-up post {f['incident_id']}] " + f["description"]
+        df.at[i, "time_flags"] = ";".join(x for x in (df.at[i, "time_flags"], "has_follow_up_post") if x)
+        attached.append(f"{f['incident_id']} -> {df.at[i, 'incident_id']}")
+    return attached, dropped
 
 
 def summary(df: pd.DataFrame) -> None:
@@ -256,7 +297,9 @@ def summary(df: pd.DataFrame) -> None:
 
 
 def run() -> pd.DataFrame:
-    df = schema.conform(build(load_entries()))
+    stats: dict = {}
+    df = schema.conform(build(load_entries(), stats))
+    print(f"{SOURCE}: follow-up posts attached: {stats['follow_ups_attached']}; dropped: {stats['follow_ups_dropped']}")
     problems = schema.validate(df)
     assert problems == [], problems
     config.OUTPUT.mkdir(parents=True, exist_ok=True)

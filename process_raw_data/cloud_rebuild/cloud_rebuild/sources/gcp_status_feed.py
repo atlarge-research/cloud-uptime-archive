@@ -28,6 +28,8 @@ PULL = "upto_may_2025/gcp_provider.parquet"
 WINDOW_DAYS = 300
 # Flag text_window_differs when the window stated in the text is further than this from begin/end.
 TEXT_WINDOW_TOLERANCE = pd.Timedelta(minutes=30)
+# Flag created_vs_first_update when 'created' and the first update time differ by more than this.
+CLOCK_TOLERANCE = pd.Timedelta(hours=1)
 
 
 def _scan(sha: str) -> list[tuple]:
@@ -60,7 +62,11 @@ def link_eras(scans: list[list[tuple]], vers: pd.DataFrame) -> dict[str, str]:
     if not olds or not news:
         return {}
     last_old, first_new = max(olds), min(news)
-    assert first_new == last_old + 1, (last_old, first_new)
+    if first_new != last_old + 1:
+        raise ValueError(
+            f"format switch not clean: last old-format version #{last_old} (seen {vers.first_seen.iloc[last_old]}"
+            f" - {vers.last_seen.iloc[last_old]}), first new-format version #{first_new} (seen "
+            f"{vers.first_seen.iloc[first_new]} - {vers.last_seen.iloc[first_new]})")
     old = defaultdict(list)
     for key, _, begin, name, _ in scans[last_old]:
         old[(begin, name)].append(key)
@@ -70,7 +76,10 @@ def link_eras(scans: list[list[tuple]], vers: pd.DataFrame) -> dict[str, str]:
     link = {}
     for k, ids in new.items():
         if k in old:
-            assert len(ids) == 1 and len(old[k]) == 1, (k, ids, old[k])
+            if len(ids) != 1 or len(old[k]) != 1:
+                raise ValueError(f"ambiguous era link {k}: old {old[k]} new {ids} between versions "
+                                 f"#{last_old} (last seen {vers.last_seen.iloc[last_old]}) and #{first_new} "
+                                 f"(first seen {vers.first_seen.iloc[first_new]})")
             link[ids[0]] = old[k][0]
     print(f"era link: {len(link)} of {len(scans[first_new])} first new-format records matched "
           f"({len(scans[last_old])} in last old-format version)")
@@ -107,11 +116,24 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
     if pd.notna(start) and pd.notna(end) and end < start:
         flags.append("end_before_start")
         end = pd.NaT
+    # Notifications: first = earliest of 'created' and the update times, last = latest update
+    # time (created/modified when there are no updates), so last >= first. 'modified' is not used
+    # when updates exist (it moves on later edits). Clock contradictions are flagged, not fixed.
     ups = gc.updates_of(rec)
     whens = [gc.to_utc(u.get("when") or u.get("created")) for u in ups]
     whens = [w for w in whens if pd.notna(w)]
-    first_n = gc.to_utc(rec.get("created")) if rec.get("created") else (min(whens) if whens else pd.NaT)
-    last_n = max(whens) if whens else gc.to_utc(rec.get("modified"))
+    created = gc.to_utc(rec.get("created")) if rec.get("created") else pd.NaT
+    if whens:
+        first_n, last_n = min(whens + ([created] if pd.notna(created) else [])), max(whens)
+    else:
+        first_n, last_n = created, gc.to_utc(rec.get("modified"))
+    if whens and pd.notna(created) and abs(created - min(whens)) > CLOCK_TOLERANCE:
+        flags.append("created_vs_first_update")
+    if pd.notna(first_n) and pd.notna(last_n) and last_n < first_n:
+        flags.append("last_notification_before_first")
+    first_notice = min([t for t in (first_n, obs["first_seen"]) if pd.notna(t)])
+    if pd.notna(start) and start > first_notice:
+        flags.append("start_after_first_notice")
     if not obs["public"]:
         flags.append("not_public")
     if obs["last_seen"] < last_snapshot and pd.notna(start) and (obs["last_seen"] - start).days < WINDOW_DAYS:
@@ -129,7 +151,8 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
     title = gc.plain_text(rec.get("external_desc") or "")
     desc = gc.description(rec)
 
-    # Locations: feed fields > pull (by id) > text.
+    # Locations: feed fields > pull (by id) > text. Global scope is decided separately: a
+    # 'Global:' title tag or an explicit global statement makes scope global, regions kept.
     loc = None
     locs = gc.feed_locations(rec)
     if locs:
@@ -141,6 +164,14 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
             flags.append("location_from_pull")
     if loc is None or (not loc["regions"] and loc["scope"] == "unspecified"):
         loc = gc.text_location(title, desc)
+    glob = gc.global_assertion(title, desc)
+    if glob and loc["scope"] != "global":
+        loc = loc | {"scope": "global"}
+        if loc["location_source"] == "none":
+            loc["location_source"] = "text"
+        flags.append(f"global_from_{glob}")
+        if not loc["location_raw"]:
+            loc["location_raw"] = "Global:" if glob == "title" else "globally (text)"
 
     service_name = (rec.get("service_name") or "").strip()
     products = [p.get("title", "").strip() for p in rec.get("affected_products") or []]
@@ -171,6 +202,7 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "_text_form": tw[2] if tw else "",
         "_text_raw": tw[3] if tw else "",
         "_text_diff": tw_diff,
+        "_merged_into": gc.merged_into(rec),
     }
 
 
@@ -189,7 +221,28 @@ def build(vers: pd.DataFrame, scans: list[list[tuple]], records: dict, link: dic
     alias = {old: new for new, old in link.items()}
     last_snapshot = vers["last_seen"].max()
     rows = [build_row(k, records[k], obs[k], pull_locs, alias.get(k), last_snapshot) for k in obs]
-    return pd.DataFrame(rows)
+    return drop_merged(pd.DataFrame(rows), link)
+
+
+def drop_merged(df: pd.DataFrame, link: dict) -> pd.DataFrame:
+    """Posts that GCP merged into another incident ('This incident is being merged with an
+    existing incident ... <url>') are not separate incidents: drop them when the target is in
+    the output and add 'merged_from:<child>' to the target's flags. Target times/text are not
+    changed. A child whose target is missing is kept and flagged merged_target_missing."""
+    df = df.copy()
+    target = df["_merged_into"].map(lambda t: link.get(t, t) if isinstance(t, str) else None)
+    ids = set(df["incident_id"])
+    drop = target.notna() & target.isin(ids) & (target != df["incident_id"])
+    missing = target.notna() & ~drop
+    df.loc[missing, "time_flags"] = df.loc[missing, "time_flags"].map(lambda f: ";".join(filter(None, [f, "merged_target_missing"])))
+    for child, tgt in zip(df.loc[drop, "incident_id"], target[drop]):
+        i = df.index[df["incident_id"] == tgt][0]
+        df.at[i, "time_flags"] = ";".join(filter(None, [df.at[i, "time_flags"], f"merged_from:{child}"]))
+    merged = df.loc[drop, ["incident_id", "start_time", "service_name"]].assign(target=target[drop])
+    print(f"merged posts dropped: {len(merged)}; target missing: {int(missing.sum())}")
+    for r in merged.itertuples():
+        print(f"  {r.incident_id} ({r.start_time:%Y-%m-%d}, {r.service_name}) -> {r.target}")
+    return df[~drop].reset_index(drop=True)
 
 
 def latest_versions(vers: pd.DataFrame, scans, link) -> dict[int, set]:

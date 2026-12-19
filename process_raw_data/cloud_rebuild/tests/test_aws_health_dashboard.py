@@ -62,5 +62,51 @@ def test_global_service_regions_from_text(built):
     raw, _ = built
     r = raw.loc["iam|1724923860"]
     assert r.location_source == "text" and r.scope == "multi_region" and "us-gov-west-1" in r.regions.split(";")
-    r = raw.loc["route53|1729796460"]  # "... in all regions"
-    assert r.regions == "" and r.location_source == "none" and r.scope == "global"
+    # "... PrivateLink is experiencing delays ... in all regions" is in an intermediate update
+    # only; scope statements are taken from the final account -> unspecified
+    r = raw.loc["route53|1729796460"]
+    assert r.regions == "" and r.location_source == "none" and r.scope == "unspecified"
+
+
+# ---------------------------------------------------------------- review findings (real events)
+
+
+def test_unrelated_range_does_not_replace_main_onset(built):
+    # "Beginning at 11:10 AM PDT ... Between 2:00 PM and 2:50 PM PDT, we also experienced an
+    #  unrelated issue ... As of 8:37 PM PDT, we observed recovery of the underlying subsystem"
+    raw, _ = built
+    r = raw.loc["ec2-us-east-1|1695930360"]
+    assert r.start_time == T("2023-09-28 18:10")
+    assert r.end_time == r.last_notification and r.time_source == "text+notification"
+    assert "unrelated_range_ignored" in r.time_flags and "end_not_stated" in r.time_flags
+
+
+def test_recurrence_envelope(built):
+    raw, _ = built
+    r = raw.loc["sso-us-east-1|1658178914"]
+    assert (r.start_time, r.end_time) == (T("2022-07-18 19:35"), T("2022-07-18 23:38"))
+
+
+def test_onset_and_cessation_phrases(built):
+    raw, _ = built
+    r = raw.loc["route53resolver-us-west-2|1693755712"]  # "... logs from 5:30 AM PDT are not being delivered"
+    assert r.start_time == T("2023-09-03 12:30")
+    r = raw.loc["internetconnectivity-ap-southeast-2|1720660759"]  # "reverted ending impact at 7:01 PM PDT"
+    assert r.end_time == T("2024-07-11 02:01") and r.start_time == r.first_notification
+    assert r.time_source == "notification+text"
+
+
+def test_workaround_endpoint_region_ignored(built):
+    # "as a workaround ... alternate endpoint (such as 'us-east-2.console.aws.amazon.com')"
+    raw, _ = built
+    r = raw.loc["management-console|1729626532"]
+    assert r.regions == "eu-central-2" and r.scope == "unspecified"
+
+
+def test_explicit_region_list_added_to_regional_key(built):
+    # "in the US-WEST-2, US-EAST-2 & US-EAST-1 Region experienced elevated error rates"
+    raw, _ = built
+    r = raw.loc["bedrock-us-west-2|1739401869"]
+    assert r.regions == "us-east-1;us-east-2;us-west-2" and r.scope == "multi_region"
+    assert r.location_source == "text"
+    assert (r.start_time, r.end_time) == (T("2025-02-12 21:34"), T("2025-02-12 23:06"))

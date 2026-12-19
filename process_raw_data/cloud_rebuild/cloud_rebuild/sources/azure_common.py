@@ -106,10 +106,6 @@ HEADER_VARIANTS = {
     "VAE, Mitte": "uaecentral", "VAE, Norden": "uaenorth",
 }
 
-# Columns of the dashboard that are not regions (kept as location_raw only).
-NON_REGIONAL_RE = re.compile(r"non[- ]?regional|^global$|azure stack", re.I)
-
-
 def _norm_key(s: str) -> str:
     return re.sub(r"\s+", " ", s.replace("\u00a0", " ")).strip().lower()
 
@@ -206,11 +202,13 @@ def scope_words(text: str) -> str | None:
 # ---------------------------------------------------------------------------------------------
 
 TRACKING_RE = re.compile(r"\(?\s*Tracking\s*ID\s*[:#]?\s*([A-Z0-9][A-Z0-9_]{2,4}-[A-Z0-9_]{2,4})\s*\)?", re.I)
-_STATUS_SUFFIX_RE = re.compile(
-    r"\s*[-\u2013\u2014|]\s*(?:Mitigated|Resolved|Investigating|Active|Monitoring|Update|Updated|Final"
-    r"|Mitigation in progress|Recovered|Recovery)\s*$",
-    re.I,
-)
+# status words that Azure appends/prepends to a title while the incident evolves
+_STATUS_WORDS = (r"(?:applying|applied|validating|validate|validation|monitoring|investigating|investigation|"
+                 r"mitigat\w*|recover\w*|resolved|active|update[ds]?|final|advisory|extended|in\s+progress|"
+                 r"in\s+place|fix|potential|majority|partial|some|with|and|signs\s+of|continuing\s+to|to|"
+                 r"preliminary\s+rca|rca|statement|alerts?|apply|confirmed|continuing|ongoing)")
+_STATUS_SUFFIX_RE = re.compile(rf"\s*[-\u2013\u2014|]\s*(?:{_STATUS_WORDS}[\s.()]*)+$", re.I)
+_STATUS_PREFIX_RE = re.compile(rf"^\s*(?:{_STATUS_WORDS}[\s.()]*)+[-\u2013\u2014:|]\s*", re.I)
 _PREFIX_RE = re.compile(
     r"^\s*(?:(?:Final|Preliminary)\s+)?(?:RCA|PIR|Post[- ]Incident Review(?:\s*\(PIR\))?|Root Cause Analysis)"
     r"\s*(?:\(PIR\))?\s*[-\u2013\u2014:|]\s*",
@@ -238,6 +236,7 @@ def title_key(title: str) -> str:
     while prev != t:
         prev = t
         t = _PREFIX_RE.sub("", t)
+        t = _STATUS_PREFIX_RE.sub("", t)
         t = _STATUS_SUFFIX_RE.sub("", t)
     t = t.lower().replace("\u2013", "-").replace("\u2014", "-")
     return re.sub(r"[^a-z0-9]+", " ", t).strip()
@@ -404,6 +403,7 @@ _MON = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Au
         r"|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?")
 _ORD = r"(?:st|nd|rd|th)?"
 _YEAR = r"(?:,?\s*(?P<{p}y>(?:19|20)\d{{2}}))?"
+_APX = r"(?:\s*\((?:approx\.?|approximately)\))?"
 
 _DATE_PAT = (
     r"(?:(?:on|of)\s+)?(?:(?:the\s+)?(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)?(?:the\s+)?"
@@ -420,30 +420,43 @@ _TIME = (r"(?P<{p}h>\d{{1,2}})[:.](?P<{p}mi>[0-5]\d)(?:\s*(?P<{p}ap>[AaPp]\.?[Mm
 
 
 def _point(p: str) -> str:
-    """Regex for 'HH:MM [TZ] [on DATE]' or 'DATE [at] HH:MM [TZ]' with group prefix p."""
+    """Regex for 'HH:MM [TZ] [on DATE]' or 'DATE [at] HH:MM [TZ]' with group prefix p.
+    "(approx.)" may follow the time, the zone or the date."""
     date = _DATE_PAT.format(p=p, mon=_MON, ord=_ORD)
     date_b = _DATE_PAT.format(p=p + "b", mon=_MON, ord=_ORD)
     return (
         rf"(?:(?:as\s+early\s+as|as\s+late\s+as|approximately|approx\.?|around|about|roughly|circa|~)\s*)?"
         rf"(?:at\s+)?"
         rf"(?:{date_b}\s*,?\s*(?:at\s+)?)?"
-        rf"{_TIME.format(p=p)}\s*{_TZ.format(p=p)}(?:\s*\((?:China|Pacific|Eastern|Central European) (?:Standard|Daylight) Time\))?"
-        rf"(?:\s*,?\s*{date}|\s+on(?=\s+(?:and|to|until)\b))?"
+        rf"{_TIME.format(p=p)}\s*{_TZ.format(p=p)}{_APX}"
+        rf"(?:\s*\((?:China|Pacific|Eastern|Central European) (?:Standard|Daylight) Time\))?"
+        rf"(?:\s*,?\s*{date}{_APX}|\s+on(?=\s+(?:and|to|until)\b))?"
     )
 
 
 _P1 = _point("a")
 _P2 = _point("b")
+_SEP = r"(?:and\s+until|and\s+up\s+to|and|to|until|till|through|-|\u2013|(?:mitigation|end)\s+time:?)"
 _RANGE_RE = re.compile(
     rf"\b(?P<kw>[Bb]etween|[Ff]rom|[Ss]tarting\s+(?:at|from)|[Bb]eginning\s+at|[Ss]tart\s+time:?)\s+{_P1}\s*,?\s*"
-    rf"(?:and|to|until|till|through|-|\u2013|(?:mitigation|end)\s+time:?)\s+{_P2}", re.S
+    rf"{_SEP}\s+{_P2}", re.S
 )
-_BARE_RANGE_RE = re.compile(
-    rf"{_P1}\s*,?\s*(?:and|to|until|till|through|-|\u2013)\s+{_P2}", re.S
-)
+_BARE_RANGE_RE = re.compile(rf"{_P1}\s*,?\s*{_SEP}\s+{_P2}", re.S)
+# start-only phrases; bare "At"/"On" only count when the sentence is about customer impact
 _START_RE = re.compile(
-    rf"\b(?P<kw>[Ss]tarting\s+(?:at|from|on)|[Bb]eginning\s+(?:at|on)|[Ss]ince|[Ss]tarting|[Aa]t|[Oo]n)\s+{_P1}",
+    rf"\b(?P<kw>[Ss]tarting\s+(?:at|from|on)|[Bb]eginning\s+(?:at|on)|[Ss]ince|[Ss]tarting"
+    rf"|(?:[Cc]ustomer\s+)?[Ii]mpact\s+(?:began|started|start(?:ed)?)\s+(?:at|on|from)?|[Aa]t|[Oo]n)\s+{_P1}",
     re.S,
+)
+_IMPACT_WORDS = re.compile(
+    r"customer|users?\b|impact|experienc|outage|unavailab|unable|fail|error|degrad|latenc|timeout|"
+    r"time out|could not|cannot|disrupt|interrupt|issue", re.I)
+# end of impact written after a start-only sentence
+_END_PHRASE_RE = re.compile(
+    rf"\b(?P<kw>fully\s+(?:restored|recovered|mitigated)"
+    rf"|full\s+(?:recovery|mitigation)(?:\s+(?:occurred|was\s+not|was\s+achieved|was\s+confirmed|was))?"
+    rf"|impact\s+(?:ended|was\s+mitigated|subsided|stopped))\s+(?:at|by|on|until)\s+{_point('a')}",
+    re.S | re.I,
 )
 
 TZ_OFFSETS = {"UTC": 0, "GMT": 0, "PST": -8, "PDT": -7, "EST": -5, "EDT": -4, "CET": 1, "CEST": 2}
@@ -463,7 +476,6 @@ def _date_from(m: re.Match, p: str) -> tuple[int | None, int | None, int | None]
         if g.get(d) and g.get(mo):
             return int(g[d]), month_number(g[mo]), int(g[y]) if g.get(y) else None
     if g.get(p + "nd"):
-        # numeric dates on the Azure pages are MM/DD/YYYY
         return int(g[p + "nd"]), int(g[p + "nm"]), int(g[p + "ny"])
     return None, None, None
 
@@ -480,9 +492,7 @@ def _point_parts(m: re.Match, p: str):
     d = _date_from(m, p)
     if d[0] is None:
         d = _date_from(m, p + "b")
-    tz = g.get(p + "tz")
-    off = g.get(p + "off")
-    return h, mi, d, tz, off
+    return h, mi, d, g.get(p + "tz"), g.get(p + "off")
 
 
 def _offset_hours(tz: str | None, off: str | None) -> tuple[float | None, list[str]]:
@@ -517,18 +527,42 @@ def _infer_year(day: int, mon: int, ref: dt.date) -> tuple[int, list[str]]:
     return y, ["year_from_post"]
 
 
+def _has_tz(m: re.Match, p: str) -> bool:
+    g = m.groupdict()
+    return bool(g.get(p + "tz") or g.get(p + "off"))
+
+
+def _sentence(text: str, a: int, b: int) -> str:
+    lo = max(text.rfind(".", 0, a), text.rfind("\n", 0, a)) + 1
+    ends = [x for x in (text.find(".", b), text.find("\n", b)) if x >= 0]
+    return text[lo:min(ends) if ends else len(text)]
+
+
+def _first_start(text: str):
+    """First acceptable start-only match: bare "At"/"On" only in a sentence about impact (so
+    "At 08:42 UTC, lightning caused a large swell" is not an impact start)."""
+    for m in _START_RE.finditer(text):
+        kw = m.group("kw").lower()
+        if kw in ("at", "on") and not _IMPACT_WORDS.search(_sentence(text, m.start(), m.end())):
+            continue
+        return m
+    return None
+
+
 def parse_impact_times(text: str, ref_date: dt.date | None, context: str | None = None) -> ImpactTimes:
-    """Start/end of the impact window from the first impact-time sentence in ``text``.
+    """Start/end of the first impact window in ``text``.
 
     ``ref_date`` (date of the post) supplies a missing date/year. ``context`` (the whole post) is
-    only used to decide what "CST" means. Returns flags for anything that was
-    inferred; leaves start/end None when they cannot be determined.
+    only used to decide what "CST" means. A date written on one endpoint only belongs to that
+    endpoint; the other endpoint takes it and, if that would put the end before the start, the
+    window crosses midnight (flagged). Missing years are taken from the other endpoint (with a
+    Dec -> Jan rollover only) or the post. Returns flags for anything inferred; start/end stay None
+    when they cannot be determined.
     """
     text = (text or "").replace("\u00a0", " ")
     flags: list[str] = []
     rm = _RANGE_RE.search(text)
-    sm = _START_RE.search(text)
-    # A start-only phrase that occurs before the first range wins (e.g. "At 14:20 UTC on 27 Nov ...")
+    sm = _first_start(text)
     use_range = rm is not None and (sm is None or rm.start() <= sm.start() or not _has_tz(sm, "a"))
     if rm is None and sm is None:
         return ImpactTimes(None, None, ["no_time_in_text"], "")
@@ -544,25 +578,33 @@ def parse_impact_times(text: str, ref_date: dt.date | None, context: str | None 
             return ImpactTimes(None, None, ["no_time_in_text"], "")
     matched = m.group(0)
     if use_range:
-        # "between A and B, and again between C and D": impact window spans A..D
+        # "..., and again between C and D" / "A to B UTC and also C to D UTC on DATE": window spans A..D
         again = re.match(r"[^.\n]{0,40}?\bagain\b[^.\n]{0,20}?(?=\b(?:[Bb]etween|[Ff]rom)\b)", text[m.end():])
         m2 = _RANGE_RE.match(text, m.end() + again.end()) if again else None
         if m2 is None:
-            # "Between 02:45 to 3:28 UTC and 11:53 to 13:30 UTC on April 26, 2018"
-            cont = re.match(r"\s*,?\s*and\s+(?:again\s+)?(?:(?:between|from)\s+)?", text[m.end():], re.I)
+            cont = re.match(r"\s*,?\s*and\s+(?:also\s+|again\s+)?(?:(?:between|from)\s+)?", text[m.end():], re.I)
             m2 = _BARE_RANGE_RE.match(text, m.end() + cont.end()) if cont else None
         if m2 is not None:
-            if True:
-                p2b = _point_parts(m2, "b")
-                if pa[2][0] is None:
-                    # the first window's date (written after its end time) dates its start;
-                    # if the first window has no date at all, the shared date at the end does
-                    pa = pa[:2] + ((pb[2] if pb[2][0] is not None else p2b[2]),) + pa[3:]
-                    if pa[3] is None and pa[4] is None:
-                        pa = pa[:3] + (pb[3:] if (pb[3] or pb[4]) else p2b[3:])
-                pb = p2b
-                matched = text[m.start():m2.end()]
-                flags.append("multiple_windows")
+            p2b = _point_parts(m2, "b")
+            if pa[2][0] is None:
+                # the first window's date (written after its end) dates its start; with no date in
+                # the first window at all, the shared date written at the end dates it
+                d = pb[2] if pb[2][0] is not None else p2b[2]
+                pa = pa[:2] + (d,) + pa[3:]
+                pb = pb[:2] + (d,) + pb[3:]
+            if not (pa[3] or pa[4]) and not (pb[3] or pb[4]):
+                pa, pb = pa[:3] + p2b[3:], pb[:3] + p2b[3:]
+            p2a = _point_parts(m2, "a")
+            # gap between the windows? (compare dates when both are written, else clock times)
+            if pb[2][0] is not None and p2a[2][0] is not None and pb[2][:2] != p2a[2][:2]:
+                gap = (p2a[2][1], p2a[2][0]) > (pb[2][1], pb[2][0])
+            else:
+                gap = (p2a[0], p2a[1]) > (pb[0], pb[1])
+            pb = p2b
+            matched = text[m.start():m2.end()]
+            flags.append("multiple_windows")
+            if gap:
+                flags.append("disjoint_windows")
     if re.search(r"approx|around|about|roughly|circa|~|as early as|as late as", matched, re.I):
         flags.append("approximate")
     # Time zone: each point may carry its own; a single zone written once applies to both.
@@ -589,57 +631,53 @@ def parse_impact_times(text: str, ref_date: dt.date | None, context: str | None 
         if not fa:
             flags.append("no_timezone")
         return ImpactTimes(None, None, flags, matched)
-    # Dates: a date written once (usually after the end time) applies to both points.
-    da, db = pa[2], (pb[2] if pb else (None, None, None))
+    # Dates: an explicit date stays with its endpoint.
+    da = pa[2]
+    db = pb[2] if pb else (None, None, None)
+    mode = "both"
     if da[0] is None and db[0] is not None:
-        da = db
-        shared_date = True
-    else:
-        shared_date = False
-    if pb and db[0] is None:
-        db = da
-        shared_date = True
-    if da[0] is None:
+        da, mode = (db[0], db[1], db[2]), "date_on_end"
+    elif pb and da[0] is not None and db[0] is None:
+        db, mode = (da[0], da[1], da[2]), "date_on_start"
+    elif da[0] is None:
         if ref_date is None:
             return ImpactTimes(None, None, flags + ["no_date"], matched)
         da = (ref_date.day, ref_date.month, ref_date.year)
         db = da if pb else db
+        mode = "date_from_post"
         flags.append("date_from_post")
-    # Years
-    def fix_year(d, other):
-        day, mon, y = d
-        if y is None and other is not None and other[2] is not None:
-            y = other[2]
-            # "between 23:00 on 31 Dec and 01:00 UTC on 01 Jan 2019"
-            if other[1] is not None and mon > other[1]:
-                y -= 1
-            return (day, mon, y), []
-        if y is None:
-            if ref_date is None:
-                return (day, mon, None), ["no_year"]
-            y, f = _infer_year(day, mon, ref_date)
-            return (day, mon, y), f
-        return d, []
-    da2, f1 = fix_year(da, db if pb else None)
-    db2, f2 = fix_year(db, da2) if pb else (None, [])
-    for f in f1 + f2:
-        if f not in flags:
-            flags.append(f)
-    if da2[2] is None or (pb and db2[2] is None):
-        return ImpactTimes(None, None, flags, matched)
+    # Years: from the other endpoint (Dec -> Jan rollover only), else from the post.
+    if da[2] is None and pb and db[2] is not None:
+        y = db[2] - (1 if (da[1] == 12 and db[1] == 1) else 0)
+        da = (da[0], da[1], y)
+        flags.append("year_inferred")
+    if pb and db[2] is None and da[2] is not None:
+        y = da[2] + (1 if (da[1] == 12 and db[1] == 1) else 0)
+        db = (db[0], db[1], y)
+        flags.append("year_inferred")
+    if da[2] is None:
+        if ref_date is None:
+            return ImpactTimes(None, None, flags + ["no_year"], matched)
+        y, f = _infer_year(da[0], da[1], ref_date)
+        da = (da[0], da[1], y)
+        flags += f
+        if pb and db[2] is None:
+            db = (db[0], db[1], y + (1 if (da[1] == 12 and db[1] == 1) else 0))
     try:
-        start = dt.datetime(da2[2], da2[1], da2[0], pa[0], pa[1], tzinfo=dt.timezone.utc) - dt.timedelta(hours=oa)
+        start = dt.datetime(da[2], da[1], da[0], pa[0], pa[1], tzinfo=dt.timezone.utc) - dt.timedelta(hours=oa)
         end = None
         if pb:
-            end = dt.datetime(db2[2], db2[1], db2[0], pb[0], pb[1], tzinfo=dt.timezone.utc) - dt.timedelta(hours=ob)
+            end = dt.datetime(db[2], db[1], db[0], pb[0], pb[1], tzinfo=dt.timezone.utc) - dt.timedelta(hours=ob)
     except ValueError:
         return ImpactTimes(None, None, flags + ["bad_date"], matched)
     if end is not None and end < start:
-        if shared_date and (start - end) < dt.timedelta(hours=24):
-            # One date for both times and the end clock time is earlier: the window crosses midnight.
-            # The date is written after the end time, so it is the end date.
-            start = start - dt.timedelta(days=1)
+        if start - end < dt.timedelta(hours=24) and mode == "date_on_end":
+            # one date written after the end time: it dates the end; the window crosses midnight
+            start -= dt.timedelta(days=1)
             flags.append("crosses_midnight")
+        elif start - end < dt.timedelta(hours=24) and mode in ("date_on_start", "date_from_post"):
+            end += dt.timedelta(days=1)
+            flags.append("end_date_inferred")
         else:
             flags.append("end_before_start")
             end = None
@@ -647,32 +685,133 @@ def parse_impact_times(text: str, ref_date: dt.date | None, context: str | None 
         flags.append("no_end_in_text")
     if oa != 0 or (ob not in (None, 0)):
         flags.append("converted_tz")
-    return ImpactTimes(start, end, flags, matched)
+    return ImpactTimes(start, end, list(dict.fromkeys(flags)), matched)
 
 
-def _has_tz(m: re.Match, p: str) -> bool:
-    g = m.groupdict()
-    return bool(g.get(p + "tz") or g.get(p + "off"))
+# Section headings of a post. Customer-impact headings win over generic summaries ("Summary of
+# event:" describes the cause, not the impact).
+_IMPACT_HEAD_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:\[\d+\]\s*)?(?P<h>Customer impact|Summary of impact|Impact statement|Impact summary"
+    r"|What happened\??)[ \t]*(?::|\n)", re.I)
+_GENERIC_HEAD_RE = re.compile(r"(?:^|\n)[ \t]*(?P<h>Summary[^:\n]{0,25}|Impact)[ \t]*:", re.I)
+_NEXT_HEAD_RE = re.compile(
+    r"\n(?:[A-Z][A-Za-z ,'/&()-]{2,60}\??[ \t]*:|What went wrong|How did we respond|What happens next|"
+    r"How are we making|Preliminary root cause|Root cause|Mitigation|Next steps|Workaround|Summary of event)")
+
+
+def _section(text: str, m: re.Match) -> str:
+    rest = text[m.end():]
+    n = _NEXT_HEAD_RE.search(rest)
+    return rest[: n.start()].strip() if n else rest.strip()
 
 
 def impact_summary(text: str) -> str:
-    """The impact paragraph of a post ("Summary of impact:" / "What happened?"), else the first paragraph."""
+    """The impact section of a post (customer-impact headings first, then a generic "Summary..."
+    heading), else the first paragraph."""
     t = text or ""
-    m = re.search(r"(Summary of impact|What happened\??|Impact Statement|Summary)\s*:?", t, re.I)
+    m = _IMPACT_HEAD_RE.search(t) or _GENERIC_HEAD_RE.search(t)
     if m:
-        rest = t[m.end():]
-        # until the next section heading
-        n = re.search(
-            r"\n(?:[A-Z][A-Za-z ,'/&-]{2,60}\??\s*:|What went wrong|How did we respond|What happens next|"
-            r"How are we making|Preliminary root cause|Root cause|Mitigation|Next steps|Workaround)",
-            rest,
-        )
-        return rest[: n.start()].strip() if n else rest.strip()
+        return _section(t, m)
     return t.split("\n", 1)[0]
 
 
+def _sections(text: str) -> list[tuple[str, str]]:
+    """Candidate sections for impact times, in priority order: (name, text)."""
+    t = text or ""
+    out = []
+    for m in _IMPACT_HEAD_RE.finditer(t):
+        out.append(("impact_section", _section(t, m)))
+    for m in _GENERIC_HEAD_RE.finditer(t):
+        out.append(("summary_section", _section(t, m)))
+    if not out:
+        out.append(("first_paragraph", t.split("\n", 1)[0]))
+    out.append(("whole_text", t))
+    seen, uniq = set(), []
+    for name, sec in out:
+        if sec and sec not in seen:
+            seen.add(sec)
+            uniq.append((name, sec))
+    return uniq
+
+
+LATER_WINDOW_SPAN = dt.timedelta(hours=72)
+
+
+def _windows(sec: str, post_date: dt.date | None, context: str) -> ImpactTimes:
+    """First window of a section, widened by the later explicit windows of the same section (within
+    72 h of the first start) and, if it has no end, by an explicit end phrase ("fully restored at")."""
+    it = parse_impact_times(sec, post_date, context)
+    if it.start is None:
+        return it
+    flags = list(it.flags)
+    start, end = it.start, it.end
+    pos = sec.find(it.matched) + len(it.matched) if it.matched and it.matched in sec else 0
+    for m in _RANGE_RE.finditer(sec, pos):
+        nxt = parse_impact_times(sec[m.start():], start.date(), context)
+        if nxt.start is None or nxt.end is None or not (start - dt.timedelta(hours=1) <= nxt.start <= start + LATER_WINDOW_SPAN):
+            continue
+        cur_end = end or start
+        if nxt.start <= cur_end:
+            if nxt.end > cur_end:
+                flags.append("extended_window")
+        else:
+            flags.append("disjoint_windows")
+        start, end = min(start, nxt.start), max(cur_end, nxt.end)
+    if end is None:
+        # an explicit end in the same paragraph as the start ("... partially restored at 14:40 UTC and
+        # fully restored at 17:39 UTC"); later paragraphs often give ends of single services
+        par_end = sec.find("\n", pos)
+        for m in _END_PHRASE_RE.finditer(sec, pos, par_end if par_end >= 0 else len(sec)):
+            pa = _point_parts(m, "a")
+            if pa[3] is None and pa[4] is None:
+                continue  # no zone written: unusable
+            off, _ = _offset_hours(pa[3], pa[4])
+            if off is None:
+                continue
+            d = pa[2] if pa[2][0] is not None else (start.day, start.month, start.year)
+            y = d[2] if d[2] is not None else start.year
+            try:
+                e = dt.datetime(y, d[1], d[0], pa[0], pa[1], tzinfo=dt.timezone.utc) - dt.timedelta(hours=off)
+            except (ValueError, TypeError):
+                continue
+            if e < start and pa[2][0] is None and start - e < dt.timedelta(hours=24):
+                e += dt.timedelta(days=1)
+                flags.append("end_date_inferred")
+            if e >= start:
+                end = e
+                flags = [f for f in flags if f != "no_end_in_text"] + ["end_from_restore_phrase"]
+                break
+    if end is not None:
+        flags = [f for f in flags if f != "no_end_in_text"]
+    return ImpactTimes(start, end, list(dict.fromkeys(flags)), it.matched)
+
+
+def time_fields(text: str, post_date: dt.date | None) -> dict:
+    """start/end (UTC) from the impact section, else a generic summary section, else the whole text
+    (flag ``time_outside_summary``)."""
+    it = ImpactTimes(None, None, ["no_time_in_text"], "")
+    where = ""
+    for name, sec in _sections(text):
+        w = _windows(sec, post_date, text)
+        if w.start is not None:
+            it, where = w, name
+            break
+        if not it.matched and w.flags != ["no_time_in_text"]:
+            it = w  # keep the reason (e.g. ambiguous_tz_CST) from the best section
+    flags = list(it.flags)
+    if where == "whole_text" and len(_sections(text)) > 1:
+        flags.insert(0, "time_outside_summary")
+    return {
+        "start_time": it.start,
+        "end_time": it.end,
+        "time_source": "text" if it.start is not None else "none",
+        "time_flags": ";".join(dict.fromkeys(flags)),
+        "time_text": it.matched,
+    }
+
+
 # ---------------------------------------------------------------------------------------------
-# One history/PIR post -> schema fields
+# One history/PIR post -> location fields
 # ---------------------------------------------------------------------------------------------
 
 # Geography words that are kept in location_raw but do not map to a region code.
@@ -681,34 +820,58 @@ _GEO_RE = re.compile(
     r"North\s+America|South\s+America|Europe|Asia(?:\s+Pacific)?|Americas|Australia|Japan|India|Brazil|Canada|"
     r"United\s+Kingdom|UK|France|Germany|Korea|China|Switzerland|Norway|Sweden|UAE|South\s+Africa)\b"
 )
+# all regions of one sovereign cloud: several regions, not worldwide
+_CLOUD_WIDE_RE = re.compile(
+    r"\b(?:all\s+(?:of\s+the\s+)?|the\s+|multiple\s+)?(?:Azure\s+)?(?P<c>China|Government|US\s+Government|US\s+Gov|Germany)"
+    r"\s+(?:cloud\s+)?regions\b", re.I)
+# a count of regions in the title ("Azure Databricks in 3 regions")
+_REGION_COUNT_RE = re.compile(r"\b(?:in|across)\s+(?:\d+|two|three|four|five|several|multiple)\s+regions\b", re.I)
 
 
 def location_fields(title: str, summary: str, other_titles: list[str] = ()) -> dict:
-    """regions / location_raw / location_source / scope for a post.
+    """regions / location_raw / location_source / scope (+ location flags) for a post.
 
-    Regions come from the gazetteer matched against the (final) title first, else the impact
-    summary, else earlier titles of the same post. scope: explicit wording (title, then summary)
-    wins; else multi_region if >1 region; regional if exactly one region named in a title;
-    otherwise unspecified (one region mentioned in the text does not say the impact was limited to it).
+    Regions come from the gazetteer on the (final) title first, else the impact summary, else earlier
+    titles. The impact summary overrides the title when it names regions and does not contain the
+    title's regions (a correction, e.g. title "East US", text "East US 2 and West US"); it extends
+    the title when the title gives a count ("in 3 regions") or says multiple regions. scope: explicit
+    wording first ("all Azure China regions" = multi_region, not global; "worldwide" = global); else
+    multi_region if > 1 region; regional if exactly one region named in a title; otherwise unspecified.
     """
+    flags: list[str] = []
     t_regions = find_regions(title)
-    if t_regions:
+    s_regions = find_regions(summary)
+    tset, sset = {c for c, _ in t_regions}, {c for c, _ in s_regions}
+    if t_regions and s_regions and not tset <= sset:
+        regs, src = s_regions, "text"
+        flags.append("title_region_corrected_by_text")
+    elif t_regions and s_regions and sset > tset and (_REGION_COUNT_RE.search(title) or MULTI_RE.search(title)):
+        regs = t_regions + [r for r in s_regions if r[0] not in tset]
+        src = "text"
+        flags.append("regions_extended_from_text")
+    elif t_regions:
         regs, src = t_regions, "title"
     else:
-        regs, src = find_regions(summary), "text"
+        regs, src = s_regions, "text"
         if not regs:
             for ot in other_titles:
                 regs = find_regions(ot)
                 if regs:
                     src = "title"
                     break
+    geo = list(dict.fromkeys(m.group(0) for t in (title, *other_titles) for m in _GEO_RE.finditer(t)))
     if regs:
         raw = "; ".join(r for _, r in regs)
     else:
         src = "none"
-        geo = list(dict.fromkeys(m.group(0) for m in _GEO_RE.finditer(title)))
         raw = "; ".join(geo)
+    cloud = _CLOUD_WIDE_RE.search(title) or _CLOUD_WIDE_RE.search(summary)
     scope = scope_words(title) or scope_words(summary)
+    if cloud and scope in (None, "global"):
+        scope = "multi_region"
+        flags.append("cloud_wide")
+        cw = f"all Azure {cloud.group('c')} regions"
+        raw = f"{raw}; {cw}" if raw else cw
     if scope is None:
         scope = ("multi_region" if len(regs) > 1 else
                  "regional" if len(regs) == 1 and src == "title" else "unspecified")
@@ -717,40 +880,5 @@ def location_fields(title: str, summary: str, other_titles: list[str] = ()) -> d
         "location_raw": raw,
         "location_source": src,
         "scope": scope,
-    }
-
-
-def time_fields(text: str, post_date: dt.date | None) -> dict:
-    """start/end (UTC) from the impact summary, else the whole text (flagged)."""
-    summary = impact_summary(text)
-    it = parse_impact_times(summary, post_date, text)
-    flags = list(it.flags)
-    if it.start is None and "no_time_in_text" in it.flags and summary != text:
-        it2 = parse_impact_times(text, post_date, text)
-        if it2.start is not None:
-            it = it2
-            flags = ["time_outside_summary"] + list(it2.flags)
-    if it.start is not None and it.end is not None:
-        # a later window in the summary that starts when the first one ends continues it
-        # ("Between 11:45 and 13:58 UTC on 30 July ... From 13:58 to 19:43 UTC, a smaller set ...")
-        pos = summary.find(it.matched) + len(it.matched) if it.matched in summary else None
-        while pos is not None:
-            m = _RANGE_RE.search(summary, pos)
-            if not m:
-                break
-            nxt = parse_impact_times(summary[m.start():], it.end.date(), text)
-            pos = m.end()
-            if nxt.start == it.end and nxt.end is not None and nxt.end > it.end:
-                it = ImpactTimes(it.start, nxt.end, it.flags, it.matched)
-                flags.append("extended_window")
-    if it.start is None:
-        src = "none"
-    else:
-        src = "text"
-    return {
-        "start_time": it.start,
-        "end_time": it.end,
-        "time_source": src,
-        "time_flags": ";".join(dict.fromkeys(flags)),
-        "time_text": it.matched,
+        "location_flags": flags,
     }

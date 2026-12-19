@@ -46,7 +46,7 @@ def T(*a):
         ("Between as early as 09:00 UTC on 05 Sept 2018 and as late as 05:50 UTC on 10 Sept 2018, a", None,
          T(2018, 9, 5, 9, 0), T(2018, 9, 10, 5, 50), {"approximate"}),
         ("Start time 14:10, mitigation time 17:20 UTC on 18 Feb 2019. Customers", None, T(2019, 2, 18, 14, 10), T(2019, 2, 18, 17, 20), set()),
-        ("At 14:20 UTC on November 27th, the Azure MFA service", dt.date(2018, 11, 27), T(2018, 11, 27, 14, 20), None,
+        ("At 14:20 UTC on November 27th, the Azure MFA service experienced an outage", dt.date(2018, 11, 27), T(2018, 11, 27, 14, 20), None,
          {"year_from_post", "no_end_in_text"}),
         ("Between 17:40 UTC on 09/05/2018 and 01:00 UTC on 09/06/2018", None, T(2018, 9, 5, 17, 40), T(2018, 9, 6, 1, 0), set()),
         # two windows
@@ -132,3 +132,78 @@ def test_location_scope_rules():
     lf = ac.location_fields("MFA", "the MFA service experienced an outage that impacted customers worldwide.")
     assert (lf["regions"], lf["location_source"], lf["scope"]) == ("", "none", "global")
     assert ac.location_fields("Azure Portal", "customers may have had issues")["scope"] == "unspecified"
+
+
+# ---- review regressions on real posts (tests/fixtures/azure_status_history, azure_pir_cases) ----
+from pathlib import Path
+
+FXH = Path(__file__).parent / "fixtures" / "azure_status_history"
+FXP = Path(__file__).parent / "fixtures" / "azure_pir_cases"
+
+
+def _post(path, title_part=""):
+    for it in ac.parse_history_html(path.read_text(encoding="utf-8")):
+        if title_part in it.title:
+            return it
+    raise AssertionError(title_part)
+
+
+def _tf(it):
+    return ac.time_fields(it.text, it.post_date)
+
+
+def test_s2_and_until_end():
+    tf = _tf(_post(FXP / "7SHM-P88.html"))
+    assert (tf["start_time"], tf["end_time"]) == (T(2022, 7, 29, 8, 0), T(2022, 7, 29, 13, 20))
+
+
+def test_s2_and_also_second_window_flagged_disjoint():
+    tf = _tf(_post(FXH / "s2_20180220T000001.html"))
+    assert (tf["start_time"], tf["end_time"]) == (T(2017, 11, 21, 18, 28), T(2017, 11, 21, 21, 27))
+    assert "disjoint_windows" in tf["time_flags"] and "date_from_post" not in tf["time_flags"]
+
+
+def test_s2_fully_restored_end():
+    tf = _tf(_post(FXH / "s2_20190225T120001.html"))
+    assert (tf["start_time"], tf["end_time"]) == (T(2018, 11, 27, 14, 20), T(2018, 11, 27, 17, 39))
+
+
+def test_s2_later_window_in_same_summary():
+    tf = _tf(_post(FXH / "s2_20180612T130001.html"))
+    assert (tf["start_time"], tf["end_time"]) == (T(2018, 6, 9, 21, 33), T(2018, 6, 10, 1, 6))
+    assert "extended_window" in tf["time_flags"] or "disjoint_windows" in tf["time_flags"]
+
+
+def test_s3_approx_after_zone():
+    tf = _tf(_post(FXH / "s3_20200114T000001.html"))
+    assert (tf["start_time"], tf["end_time"]) == (T(2019, 10, 16, 13, 45), T(2019, 10, 16, 14, 59))
+    assert "approximate" in tf["time_flags"] and "date_from_post" not in tf["time_flags"]
+
+
+@pytest.mark.parametrize("text, start, end, flag", [
+    ("Between 23:00 UTC on 5 Mar 2020 and 01:00 UTC, customers", T(2020, 3, 5, 23, 0), T(2020, 3, 6, 1, 0), "end_date_inferred"),
+    ("Between 23:00 UTC on 31 Dec 2024 and 01:00 UTC on 1 Jan, customers", T(2024, 12, 31, 23, 0), T(2025, 1, 1, 1, 0), "year_inferred"),
+    ("Between 22:00 UTC on 30 Apr 2024 and 02:00 UTC on 1 May, customers", T(2024, 4, 30, 22, 0), T(2024, 5, 1, 2, 0), "year_inferred"),
+])
+def test_s3_one_sided_dates(text, start, end, flag):
+    r = ac.parse_impact_times(text, None)
+    assert (r.start, r.end) == (start, end) and flag in r.flags
+
+
+def test_s4_body_corrects_title_region():
+    it = _post(FXH / "s4_20190106T190001.html")
+    lf = ac.location_fields(it.title, ac.impact_summary(it.text))
+    assert lf["regions"] == "eastus2;westus" and "title_region_corrected_by_text" in lf["location_flags"]
+
+
+def test_s4_title_count_extends_regions():
+    it = _post(FXP / "QS3K-BPZ.html")
+    lf = ac.location_fields(it.title, ac.impact_summary(it.text))
+    assert lf["regions"] == "westus;westus2;southcentralus" and lf["scope"] == "multi_region"
+
+
+def test_s4_all_china_regions_is_multi_region_not_regional():
+    it = _post(FXH / "s4_20241204T000001.html")
+    lf = ac.location_fields(it.title, ac.impact_summary(it.text))
+    assert lf["scope"] == "multi_region" and "cloud_wide" in lf["location_flags"]
+    assert lf["regions"] == "chinanorth3"  # no codes invented for the unnamed China regions

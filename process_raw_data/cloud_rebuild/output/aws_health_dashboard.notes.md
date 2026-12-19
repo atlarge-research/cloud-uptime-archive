@@ -17,45 +17,60 @@ has one stray character after the JSON array (ignored).
 - `incident_id = service|date` (same key as aws_status_feed). Event in several pulls -> text of the
   latest pull. No arn is shared by two keys.
 - `first/last_notification` = first/last `event_log` timestamp (exact, UTC).
-- start/end: same text rules as aws_status_feed (`aws_common.times_from_updates`, see that notes
-  file), each message anchored on its own timestamp; a time without zone is read in
-  America/Los_Angeles time at that timestamp (`zone_assumed`, 0 rows).
+- start/end: same clause rules as aws_status_feed (`aws_common.times_from_updates`: ranges,
+  labelled onsets, explicit cessations; unrelated ranges ignored, recurrences enveloped, partial
+  recovery never an end; see that notes file), each message anchored on its own timestamp; a time
+  without zone is read in America/Los_Angeles time at that timestamp (`zone_assumed`, 9 rows,
+  e.g. "By 3:35 PM, all ... had fully recovered").
 - `title` = event `summary`, else the last log entry's summary. `description` = one line per update
   `"YYYY-MM-DD HH:MM UTC <message>"` plus `Impacted services: ...`. `severity_raw` = event `status`.
-- Location: region of the service id (or overview `region_id`) plus the regions of the impacted
-  services -> `service_id`, `regional` (or `multi_region` if the impacted services are in other
-  regions; 0 rows in practice). Global services: same text rules as the feed (regions written in the
-  text -> `text`; "all regions"/"globally" -> `global`). The arn region (often `global` or
-  `us-east-1` for global services) is not used as a location.
+- Location: region of the service id (or overview `region_id`), plus regions of the impacted services
+  (`feed_field`), plus region codes in impact sentences of the final message, else of the latest earlier message
+  naming regions (`text`; workaround
+  endpoints, URLs/hostnames, causes and tentative sentences excluded, same rules as the feed).
+  Scope from the final message ("globally"/"all regions" -> global, "multiple regions" or >= 2
+  regions -> multi_region), else regional for a regional key, else unspecified. The arn region
+  (often `global` or `us-east-1` for global services) is not used.
+- Follow-ups: a single-message event that only points to a post-event summary would be dropped
+  (rule as in the feed); 0 such events in the pulls.
 - `first_seen`/`last_seen` are empty: pull times of day are unknown and the pulls are not snapshots.
 
 ## Coverage (by start_time year)
 
 | year | incidents | text | text+notification | notification+text | notification |
 |---|---|---|---|---|---|
-| 2022 (from May 16) | 45 | 44 | 0 | 1 | 0 |
-| 2023 | 48 | 46 | 0 | 0 | 2 |
-| 2024 | 26 | 24 | 1 | 0 | 1 |
+| 2022 (from May 16) | 45 | 42 | 2 | 1 | 0 |
+| 2023 | 48 | 42 | 5 | 0 | 1 |
+| 2024 | 26 | 23 | 2 | 1 | 0 |
 | 2025 (to May 12) | 15 | 15 | 0 | 0 | 0 |
 
 Pull windows: 2022-05-16..2023-04-16, 2023-04-06..2024-03-26, 2024-06-04..2025-05-12 (first/last
 event). **Gap: no pull covers 2024-04-11..2024-05-27** (no events 2024-03-26..2024-06-04).
-Location: 101 service_id, 10 text, 23 none. Scope: 101 regional, 28 unspecified, 3 multi_region, 2 global.
-Flags: end_is_latest_time_in_text 14, multiple_ranges 4, no_time_in_text 3, others 1 each.
+Location: 100 service_id, 11 text, 23 none. Scope: 100 regional, 30 unspecified, 3 multi_region, 1 global.
+Flags: end_not_stated 9, zone_assumed 9, multiple_ranges 4, onset_before_range 2,
+start_from_first_notification 2, recurrence_envelope 1, no_time_in_text 1, unrelated_range_ignored 1.
 
 ## Checks
 - known_incidents.csv: Lambda us-east-1 2023-06-13 (posted under connect-us-east-1|1686686723 and
   others) start 18:49 = official; Kinesis us-east-1 2024-07-30 (multipleservices-us-east-1|1722379253)
-  start 21:45 = official, end = last update 04:55 (text gives no end time; official 04:37).
+  start 21:45 = official, end = last update 04:55 (no end time in the text; official 04:37).
   DynamoDB 2025-10-20 is after the last pull.
-- Spot-checked ~15 incidents against their messages; times as written.
+- Code-review cases (all in tests): ec2-us-east-1|1695930360 starts at the labelled onset 18:10 UTC
+  (the "unrelated issue" 21:00-21:50 range is ignored), end = last notification because "As of 8:37
+  PM PDT, we observed recovery of the underlying subsystem" is not a full-recovery statement;
+  sso 2022-07-18 19:35-23:38 (onset + "once again" range); route53resolver-us-west-2 2023-09-03 starts
+  12:30 ("logs from 5:30 AM PDT are not being delivered"); internetconnectivity-ap-southeast-2
+  2024-07-11 ends 02:01 ("ending impact at 7:01 PM PDT"); management-console 2024-10-22 only
+  eu-central-2 (the us-east-2 workaround endpoint is ignored); bedrock-us-west-2 2025-02-12
+  us-east-1;us-east-2;us-west-2, multi_region.
+- Spot-checked ~25 incidents against their messages; times as written.
 
 ## Comparison with aws_status_feed (overlap 2022-05-16 .. 2023-04-26)
 - Same incidents: all 64 HD events in the overlap have the same `service|date` key in the feed
   (63 inside the feed's window + apigateway-eu-west-1|1652721211, also in the feed); 0 feed
   incidents in the window are missing from HD.
 - Same times: start, end, first and last notification equal within 1 min for all 63 (feed stamps
-  have minute resolution, HD seconds). Same regions and time_source for all 63. 4 titles differ only
+  have minute resolution, HD seconds). Same regions and time_source for all 63 (after the review fixes too). 4 titles differ only
   by the `[RESOLVED]` prefix.
 - Monthly counts are identical from 2022-06 to 2023-04 (2, 6, 3, 8, 9, 3, 9, 1, 8, 3, 7).
 - Rate: feed 118-124 incidents/year 2018-2021, 60 in 2022; HD ~37/year in 2023-24 and 2024-25. The

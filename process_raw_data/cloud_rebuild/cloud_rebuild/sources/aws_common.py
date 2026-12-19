@@ -49,23 +49,97 @@ def service_region(service: str) -> str:
     return m.group(1) if m and m.group(1) in REGIONS else ""
 
 
+# Text around a region code that does not state impact there.
+_URL_RE = re.compile(r"https?://\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|cn|aws)\b\S*", re.I)
+_CAUSE_RE = re.compile(r"\b(?:due to|caused by|because of|triggered by|related to|affected by)\b", re.I)
+_WORKAROUND_RE = re.compile(
+    r"\b(?:workaround|alternate|alternative|instead|try|such as|redirect\w*|other (?:AWS )?regions)\b", re.I)
+_TENTATIVE_RE = re.compile(
+    r"\b(?:[Pp]otential\w*|[Pp]ossibl\w*|might|could|may (?:be|experience|see|impact|affect|continue|observe)|[Ee]xpect\w*)\b")
+
+
+def impact_sentences(text: str) -> list[str]:
+    """Sentences that can state where the impact was: URLs/hostnames removed, causal clauses
+    cut ('... due to the ACM issue in US-EAST-1'), workaround and tentative sentences dropped."""
+    out = []
+    for s in sentences(_URL_RE.sub(" ", text)):
+        s = _CAUSE_RE.split(s)[0]
+        if _WORKAROUND_RE.search(s) or _TENTATIVE_RE.search(s):
+            continue
+        out.append(s)
+    return out
+
+
 def text_regions(text: str) -> list[str]:
-    """Region codes written out in a text ('... in the US-EAST-1 Region'), sorted, unique."""
-    text = re.sub(r"https?://\S+", " ", text)  # console URLs carry region codes
-    return sorted({m.lower() for m in TEXT_REGION_RE.findall(text) if m.lower() in REGIONS})
+    """Region codes named in impact sentences ('... in the US-EAST-1 Region'), sorted, unique."""
+    found = set()
+    for s in impact_sentences(text):
+        found |= {m.lower() for m in TEXT_REGION_RE.findall(s) if m.lower() in REGIONS}
+    return sorted(found)
 
 
-# Explicit statements about the extent of an event (used only for services without a region).
+# Explicit statements about the extent of the impact. "all affected regions" is not global.
 GLOBAL_RE = re.compile(r"\b(?:all (?:AWS |commercial )?regions|globally|worldwide)\b", re.I)
 MULTI_RE = re.compile(r"\b(?:multiple|several|many) (?:AWS )?regions\b", re.I)
+_RECOVERY_RE = re.compile(r"\b(?:recover\w*|restored|resolved)\b", re.I)
 
 
 def text_scope(text: str) -> str:
-    if GLOBAL_RE.search(text):
-        return "global"
-    if MULTI_RE.search(text):
-        return "multi_region"
-    return ""
+    """'global' / 'multi_region' when an impact sentence says so, else ''.
+    Sentences about recovery ('we observed recovery in all regions') are not scope evidence."""
+    scope = ""
+    for s in impact_sentences(text):
+        if _RECOVERY_RE.search(s):
+            continue
+        if GLOBAL_RE.search(s):
+            return "global"
+        if MULTI_RE.search(s):
+            scope = "multi_region"
+    return scope
+
+
+INFO_RE = re.compile(r"\b(?:share|sharing|provide|providing)\s+(?:more|additional|further)\s+(?:information|details)\b", re.I)
+
+
+def final_account(updates: list) -> str:
+    """Text of the last update (time, offset, text) that is not only a pointer to more information."""
+    for _, _, text in reversed(updates):
+        if text and not (INFO_RE.search(text) and len(sentences(text)) <= 3):
+            return text
+    return updates[-1][2] if updates else ""
+
+
+def locate(primary: str, extra: set, final_text: str, raw: str, earlier: list[str] = ()) -> dict:
+    """Location fields from the posting key's region (primary), regions from other structured
+    fields (extra, e.g. impacted services) and region codes / scope statements in the final
+    account of the incident. If the final account names no region, the latest earlier update
+    (earlier = texts, oldest first) that names regions in an impact sentence is used for the
+    region codes; scope statements are taken from the final account only."""
+    txt = set(text_regions(final_text))
+    for t in reversed(list(earlier)):
+        if txt:
+            break
+        txt = set(text_regions(t))
+    scope = text_scope(final_text)
+    regs = sorted({primary} - {""} | extra | txt)
+    if primary and set(regs) == {primary}:
+        src = "service_id"
+    elif primary or extra:
+        src = "text" if txt - {primary} - extra else ("feed_field" if extra - {primary} else "service_id")
+    else:
+        src = "text" if regs else "none"
+    if not scope:
+        if len(regs) > 1:
+            scope = "multi_region"
+        elif primary:
+            scope = "regional"
+        else:
+            scope = "unspecified"
+    names = [raw] if raw else []
+    names += [r.upper() for r in sorted(txt - {primary} - extra)]
+    if extra - {primary} and not raw:
+        names += sorted(extra - {primary})
+    return {"regions": ";".join(regs), "location_raw": ";".join(names), "location_source": src, "scope": scope}
 
 
 # --------------------------------------------------------------------------- text helpers
@@ -117,14 +191,7 @@ RANGE_RES = [
     re.compile(rf"\b[Bb]etween\s+{_point('a')}\s*,?\s+(?:and|to|until)\s+{_point('b')}"),
     re.compile(rf"\b[Ff]rom\s+{_point('a')}\s*,?\s+(?:to|until|through)\s+{_point('b')}"),
 ]
-START_RE = re.compile(
-    rf"\b(?:[Bb]eginning|[Ss]tarting|[Bb]egan|[Ss]tarted)\s+(?:(?:at|on|around|approximately|from)\s+)*{_point('a')}"
-)
 POINT_RE = re.compile(_point("a"))
-END_RES = [
-    re.compile(rf"\b(?:resolved|recovered|mitigated|restored|returned to normal(?: levels)?)\s+(?:at|by|as of)\s+{_point('a')}"),
-    re.compile(rf"\b[Aa]s of\s+{_point('a')}[^.]*?\b(?:resolved|recovered|mitigated|restored|operating normally)\b"),
-]
 
 
 @dataclass
@@ -230,129 +297,182 @@ def resolve_nearest(pt: Point, ref: datetime, offset: float) -> datetime | None:
 # day (AWS update stamps and the times in the text are written by hand).
 TEXT_TOLERANCE = timedelta(minutes=15)
 
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?。])\s+|\s+\|\s+|\s+--\s+|\n")
+
+# Clause roles. A range in a sentence that calls it unrelated/separate is not this incident.
+UNRELATED_RE = re.compile(r"\b(?:unrelated|separate (?:issue|event|problem))\b", re.I)
+RECUR_RE = re.compile(r"\b(?:once again|again|recurr\w*|re-?occurr?\w*)\b", re.I)
+# Onset: "Beginning at A", "Starting A", "began at A", "logs from A are not being delivered".
+ONSET_PRE_RE = re.compile(
+    r"\b(?:beginning|starting|began|begun|started|start)\s+(?:(?:at|on|around|approximately|from|in)\s+)*$", re.I)
+FROM_PRE_RE = re.compile(r"\bfrom\s+$", re.I)
+FROM_POST_RE = re.compile(r"^\s*,?\s*(?:are|is|were|was|have|has|had)\b", re.I)
+NOT_ONSET_RE = re.compile(r"\b(?:recover\w*|improv\w*|mitigat\w*|notif\w*|engaged|communicat\w*|identif\w*|"
+                          r"deploy\w*|investigat\w*|rollback|roll\w* back)\b", re.I)
+# Cessation: "resolved at B", "ending impact at B", "At B, error rates had returned to normal".
+CESS_PRE_RE = re.compile(
+    r"\b(?:resolved|mitigated|restored|recovered|ended|ending impact|impact ended|returned to normal(?: levels)?|"
+    r"full recovery|fully recovered|completed)\s+(?:(?:at|by|as of|around|approximately|on)\s+)+$"
+    r"|\brecovery\b[^,;]*\boccurred\s+at\s+$", re.I)
+AT_PRE_RE = re.compile(r"\b(?:by|as of|at)\s+(?:approximately\s+)?$", re.I)
+FULL_RE = re.compile(
+    r"\b(?:fully recovered|full recovery|fully resolved|fully mitigated|fully restored|returned to normal|"
+    r"back to normal|normal levels|operating normally|progressing normally|(?:was|were|been|have|has|had) resolved|"
+    r"(?:was|were|been|have|has|had) (?:fully )?mitigated|recovered fully|ended)\b", re.I)
+PARTIAL_RE = re.compile(
+    r"\b(?:majority|most|some|many|partial\w*|still|remaining|continu\w*|begin\w*|began|started|starting|"
+    r"signs? of|improv\w*|initial\w*|subset|small number|percent)\b|%", re.I)
+CLAUSE_BREAK = re.compile(r";|,\s+(?:but|and|while)\b|\s+(?:but|and)\s+(?=(?:by|at|as of)\b)", re.I)
+FUTURE_RE = re.compile(r"\b(?:expect\w*|ETA|will|estimat\w*|anticipat\w*|should|next update)\b", re.I)
+
 
 @dataclass
 class TextTimes:
     start: datetime | None = None
     end: datetime | None = None
-    kind: str = ""                 # range | start_only | ''
+    kind: str = ""                 # range | onset | end_only | ''
     flags: list = field(default_factory=list)
 
 
-def _range_in(text: str, ref: datetime, default_offset: float) -> TextTimes | None:
-    """All 'Between A and B' phrases in one update. start = earliest A, end = latest B."""
-    found = []
-    flags = []
-    matches = sorted((m for rx in RANGE_RES for m in rx.finditer(text)), key=lambda m: m.start())
-    for m in matches:
-        a, b = point_from_match(m, "a"), point_from_match(m, "b")
-        if a is None or b is None:
-            continue
-        # Zone: each side's own, else the other side's, else the update's.
-        off_b = b.offset if b.offset is not None else a.offset
-        off_a = a.offset if a.offset is not None else off_b
-        if off_b is None:
-            off_a = off_b = default_offset
-            flags.append("zone_assumed")
-        # Meridiem: a missing one is taken from the other side; if that would put the
-        # start after the end on the same day, the start is in the morning.
-        if a.meridiem is None and b.meridiem in ("AM", "PM"):
-            a = _set_meridiem(a, b.meridiem)
-            if (a.hour, a.minute) > (b.hour, b.minute) and not (a.has_date or b.has_date):
-                a = _set_meridiem(a, "AM")
-            flags.append("meridiem_inferred")
-        if b.meridiem is None and a.meridiem in ("AM", "PM"):
-            b = _set_meridiem(b, a.meridiem)
-            if (b.hour, b.minute) < (a.hour, a.minute) and a.meridiem == "AM":
-                b = _set_meridiem(b, "PM")
-            flags.append("meridiem_inferred")
-        if a.meridiem is None or b.meridiem is None:
-            flags.append("meridiem_unknown")
-            continue
-        if b.has_date:
-            end = _dated(b, ref, off_b)
-        elif a.has_date:
-            # "Between August 13 8:33 PM and 2:24 AM PDT": end is the first occurrence after the start.
-            start0 = _dated(a, ref, off_a)
-            end = _local_dt((start0 + timedelta(hours=off_b)).date(), b, off_b)
-            if end < start0:
-                end += timedelta(days=1)
-        else:
-            end = resolve_before(b, ref, off_b, TEXT_TOLERANCE)
-        start = _dated(a, end, off_a) if a.has_date else resolve_before(a, end, off_a)
-        if start is None or end is None:
-            continue
-        found.append((start, end))
-    if not found:
+@dataclass
+class Evidence:
+    ranges: list = field(default_factory=list)     # (start, end) of this incident's ranges
+    onsets: list = field(default_factory=list)
+    cessations: list = field(default_factory=list)
+    flags: list = field(default_factory=list)
+
+
+def sentences(text: str) -> list[str]:
+    return [s for s in SENTENCE_SPLIT.split(text) if s.strip()]
+
+
+def _range(m: re.Match, ref: datetime, default_offset: float, flags: list) -> tuple | None:
+    a, b = point_from_match(m, "a"), point_from_match(m, "b")
+    if a is None or b is None:
         return None
-    if len(found) > 1:
-        flags.append("multiple_ranges")
-    return TextTimes(min(s for s, _ in found), max(e for _, e in found), "range", flags)
-
-
-def _start_in(text: str, ref: datetime, default_offset: float) -> TextTimes | None:
-    """'Beginning at A ...' phrases: start = earliest A; end = latest time written after it."""
-    m = START_RE.search(text)
-    if not m:
+    # Zone: each side's own, else the other side's, else the update's.
+    off_b = b.offset if b.offset is not None else a.offset
+    off_a = a.offset if a.offset is not None else off_b
+    if off_b is None:
+        off_a = off_b = default_offset
+        flags.append("zone_assumed")
+    # Meridiem: a missing one is taken from the other side; if that would put the
+    # start after the end on the same day, the start is in the morning.
+    if a.meridiem is None and b.meridiem in ("AM", "PM"):
+        a = _set_meridiem(a, b.meridiem)
+        if (a.hour, a.minute) > (b.hour, b.minute) and not (a.has_date or b.has_date):
+            a = _set_meridiem(a, "AM")
+        flags.append("meridiem_inferred")
+    if b.meridiem is None and a.meridiem in ("AM", "PM"):
+        b = _set_meridiem(b, a.meridiem)
+        if (b.hour, b.minute) < (a.hour, a.minute) and a.meridiem == "AM":
+            b = _set_meridiem(b, "PM")
+        flags.append("meridiem_inferred")
+    if a.meridiem is None or b.meridiem is None:
+        flags.append("meridiem_unknown")
         return None
-    a = point_from_match(m, "a")
-    if a is None or a.meridiem is None:
+    if b.has_date:
+        end = _dated(b, ref, off_b)
+    elif a.has_date:
+        # "Between August 13 8:33 PM and 2:24 AM PDT": end is the first occurrence after the start.
+        start0 = _dated(a, ref, off_a)
+        end = _local_dt((start0 + timedelta(hours=off_b)).date(), b, off_b)
+        if end < start0:
+            end += timedelta(days=1)
+    else:
+        end = resolve_before(b, ref, off_b, TEXT_TOLERANCE)
+    start = _dated(a, end, off_a) if a.has_date else resolve_before(a, end, off_a)
+    if start is None or end is None:
         return None
-    flags = []
-    off = a.offset
-    if off is None:
-        off, flags = default_offset, ["zone_assumed"]
-    start = resolve_before(a, ref, off, TEXT_TOLERANCE)
-    end = None
-    for m2 in POINT_RE.finditer(text, m.end()):
-        b = point_from_match(m2, "a")
-        if b is None or b.meridiem not in ("AM", "PM"):
-            continue
-        off_b = b.offset if b.offset is not None else off
-        t = resolve_before(b, ref, off_b, TEXT_TOLERANCE)
-        if t is not None and t >= start and (end is None or t > end):
-            end = t
-    return TextTimes(start, end, "start_only", flags)
+    return start, end
 
 
-def _end_in(text: str, ref: datetime, default_offset: float) -> TextTimes | None:
-    """'The issue was resolved at B' / 'As of B, ... recovered': end = latest such B."""
-    end, flags = None, []
-    for rx in END_RES:
-        for m in rx.finditer(text):
-            b = point_from_match(m, "a")
-            if b is None or b.meridiem not in ("AM", "PM"):
+def evidence(text: str, ref: datetime, default_offset: float) -> Evidence:
+    """Classify the time expressions of one update.
+
+    ranges: 'Between A and B' / 'From A to B', except in sentences calling them unrelated or
+    a separate issue (dropped, flag unrelated_range_ignored); 'once again' ranges are kept
+    (flag recurrence_envelope). onsets: 'Beginning/Starting/began at A', 'from A are/were ...'.
+    cessations: 'resolved/mitigated/restored/ended/ending impact at B' or 'By/At/As of B, ...
+    fully recovered / returned to normal / resolved', never in clauses about partial recovery
+    (majority, some, still, remaining, began, ...) or expectations (expect, ETA, will, ...).
+    """
+    ev = Evidence()
+    for sent in sentences(text):
+        spans = []
+        for rx in RANGE_RES:
+            for m in rx.finditer(sent):
+                spans.append((m.start(), m.end()))
+                r = _range(m, ref, default_offset, ev.flags)
+                if r is None:
+                    continue
+                if UNRELATED_RE.search(sent):
+                    ev.flags.append("unrelated_range_ignored")
+                    continue
+                if RECUR_RE.search(sent):
+                    ev.flags.append("recurrence_envelope")
+                ev.ranges.append(r)
+        points = [(m, pt) for m in POINT_RE.finditer(sent)
+                  if not any(s <= m.start() < e for s, e in spans) and (pt := point_from_match(m, "a"))]
+        for i, (m, pt) in enumerate(points):
+            if pt.meridiem not in ("AM", "PM"):
                 continue
-            off = b.offset
-            if off is None:
-                off = default_offset
-                flags.append("zone_assumed")
-            t = resolve_before(b, ref, off, TEXT_TOLERANCE)
-            if end is None or t > end:
-                end = t
-    return TextTimes(None, end, "end_only", flags) if end else None
+            # The clause around the time: from the previous clause break (or time) to the next.
+            pre = CLAUSE_BREAK.split(sent[(points[i - 1][0].end() if i else 0):m.start()])[-1]
+            post = CLAUSE_BREAK.split(sent[m.end():(points[i + 1][0].start() if i + 1 < len(points) else len(sent))],
+                                      maxsplit=1)[0]
+            off = pt.offset if pt.offset is not None else default_offset
+            t = resolve_before(pt, ref, off, TEXT_TOLERANCE)
+            if t is None:
+                continue
+            onset = (ONSET_PRE_RE.search(pre) or (FROM_PRE_RE.search(pre) and FROM_POST_RE.search(post))) \
+                and not NOT_ONSET_RE.search(pre[-40:])
+            ctx = pre + post
+            # partial-recovery words anywhere later in the sentence ("..., but some workflows
+            # continued to see delays") also disqualify the time as an end of impact
+            rest = pre + sent[m.end():]
+            cess = (CESS_PRE_RE.search(pre) or (AT_PRE_RE.search(pre) and FULL_RE.search(ctx))) \
+                and not PARTIAL_RE.search(rest) and not FUTURE_RE.search(ctx)
+            if onset:
+                ev.onsets.append(t)
+            elif cess:
+                ev.cessations.append(t)
+            else:
+                continue
+            if pt.offset is None:
+                ev.flags.append("zone_assumed")
+    if len(ev.ranges) > 1:
+        ev.flags.append("multiple_ranges")
+    return ev
 
 
 def times_from_updates(updates: list[tuple[datetime, float, str]]) -> TextTimes:
-    """Start/end from the latest update that states them.
+    """Start/end of the incident from its updates (time UTC, zone offset, plain text), oldest first.
 
-    updates: (update time UTC, UTC offset of the update's zone, plain text), oldest first.
-    The latest update with a 'Between ...' / 'From ... to ...' range wins; else the latest
-    with a 'Beginning at ...' phrase; else the latest with 'resolved at ...' (end only).
+    The latest update with a range or an onset gives the start (earliest of its ranges and
+    onsets: a labelled main onset is not overridden by a later 'also'/'once again' range)
+    and the end (latest of its ranges and stated cessations, and of cessations in later
+    updates). Without range/onset, the latest stated cessation gives the end only.
+    Partial-recovery milestones never give an end.
     """
-    for t, off, text in reversed(updates):
-        r = _range_in(text, t, off)
-        if r:
-            return r
-    for t, off, text in reversed(updates):
-        r = _start_in(text, t, off)
-        if r:
-            return r
-    for t, off, text in reversed(updates):
-        r = _end_in(text, t, off)
-        if r:
-            return r
-    return TextTimes()
+    evs = [evidence(text, t, off) for t, off, text in updates]
+    flags = [f for ev in evs for f in ev.flags]
+    main = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].ranges or evs[i].onsets), None)
+    if main is not None:
+        ev = evs[main]
+        starts = [s for s, _ in ev.ranges] + ev.onsets
+        ends = [e for _, e in ev.ranges] + ev.cessations + [c for later in evs[main + 1:] for c in later.cessations]
+        own = [f for f in ev.flags if f not in ("unrelated_range_ignored",)]
+        fl = own + [f for f in flags if f == "unrelated_range_ignored"]
+        if ev.ranges and ev.onsets and min(ev.onsets) < min(s for s, _ in ev.ranges):
+            fl.append("onset_before_range")
+        return TextTimes(min(starts), max(ends) if ends else None, "range" if ev.ranges else "onset",
+                         list(dict.fromkeys(fl)))
+    cess = [c for ev in evs for c in ev.cessations]
+    if cess:
+        last = next(ev for ev in reversed(evs) if ev.cessations)
+        return TextTimes(None, max(last.cessations), "end_only", list(dict.fromkeys(flags)))
+    return TextTimes(flags=list(dict.fromkeys(f for f in flags if f == "unrelated_range_ignored")))
 
 
 def finish_times(tt: TextTimes, first_note, last_note) -> tuple:
@@ -372,23 +492,20 @@ def finish_times(tt: TextTimes, first_note, last_note) -> tuple:
         start = first_note
         flags.append("start_from_first_notification")
         if start is not None and end < start:
-            start = end = None
             src = "notification"
             start, end = first_note, last_note
             flags.append("text_end_before_first_notification")
     elif end is None:
         src = "text+notification"
         end = last_note
-        flags.append("end_from_last_notification")
-        if end is not None and start is not None and end < start:
+        flags.append("end_not_stated")
+        if end is not None and end < start:
             end = None
             flags.append("end_unknown")
     else:
         src = "text"
-        if tt.kind == "start_only":
-            flags.append("end_is_latest_time_in_text")
-    if start is not None and last_note is not None and start > last_note:
-        flags.append("start_after_last_notification")
+    if src.startswith("text") and first_note is not None and start > first_note:
+        flags.append("start_after_first_notification")
     if end is not None and last_note is not None and end > last_note + TEXT_TOLERANCE:
         flags.append("end_after_last_notification")
     if start is not None and end is not None and end - start > timedelta(days=7):

@@ -37,22 +37,45 @@ def _page_no(p: Path) -> int:
     return int(m.group(1)) if m else 0
 
 
-def load_posts(pulls_dir: Path = None) -> pd.DataFrame:
-    """One row per (pull, input, post) with the parsed fields."""
+_BLOCK_RE = re.compile(r'class="(?:column small-11|col-sm-11 incident-history-item)"')
+
+
+def load_posts(pulls_dir: Path = None, require: bool = True) -> pd.DataFrame:
+    """One row per (pull, input, post) with the parsed fields.
+
+    Checks that every input is present (``require``) and that every post block of every input is
+    read: raw pages must give as many posts as they have post blocks, parquet rows exactly one each.
+    """
     base = Path(pulls_dir or config.PULLS)
-    rows = []
+    rows, problems = [], []
     for prio, (pull, pq, raw) in enumerate(PULLS):
         rdir = base / raw
-        for page in sorted(rdir.glob("azure_hist_*.html"), key=_page_no):
-            for pos, it in enumerate(ac.parse_history_html(page.read_text(encoding="utf-8", errors="replace"))):
+        pages = sorted(rdir.glob("azure_hist_*.html"), key=_page_no)
+        if require and not pages:
+            problems.append(f"no raw pages in {rdir}")
+        for page in pages:
+            html = page.read_text(encoding="utf-8", errors="replace")
+            items = ac.parse_history_html(html)
+            expected = len(_BLOCK_RE.findall(html))
+            if len(items) != expected:
+                problems.append(f"{page}: {expected} post blocks, {len(items)} read")
+            for pos, it in enumerate(items):
                 rows.append({"pull": pull, "prio": prio * 2, "input": f"{raw}/{page.name}", "pos": pos, "item": it})
         pqp = base / pq
-        if pqp.exists():
-            for pos, html in enumerate(pd.read_parquet(pqp)["description"]):
-                for it in ac.parse_history_html(html):
-                    rows.append({"pull": pull, "prio": prio * 2 + 1, "input": pq, "pos": pos, "item": it})
+        if not pqp.exists():
+            if require:
+                problems.append(f"missing {pqp}")
+            continue
+        for pos, html in enumerate(pd.read_parquet(pqp)["description"]):
+            items = ac.parse_history_html(html)
+            if len(items) != 1:
+                problems.append(f"{pq} row {pos}: {len(items)} posts")
+            for it in items:
+                rows.append({"pull": pull, "prio": prio * 2 + 1, "input": pq, "pos": pos, "item": it})
+    if problems:
+        raise ValueError("azure_pir_history inputs: " + "; ".join(problems))
     df = pd.DataFrame(rows)
-    for f in ("post_date", "title", "tracking_id", "text", "layout"):
+    for f in ("post_date", "title", "tracking_id", "text", "layout", "date_flags"):
         df[f] = [getattr(i, f) for i in df["item"]]
     return df.drop(columns="item")
 
@@ -80,7 +103,7 @@ def build_rows(best: pd.DataFrame) -> pd.DataFrame:
         summary = ac.impact_summary(r.text)
         tf = ac.time_fields(r.text, r.post_date if pd.notna(r.post_date) else None)
         lf = ac.location_fields(r.title, summary)
-        flags = [f for f in tf["time_flags"].split(";") if f]
+        flags = [f for f in tf["time_flags"].split(";") if f] + lf.pop("location_flags") + list(r.date_flags)
         if pd.isna(r.post_date):
             flags.append("no_post_date")
         rows.append({
@@ -119,12 +142,13 @@ def compare_with_history(pir: pd.DataFrame) -> str:
         hh = h[(t >= pd.Timestamp(lo, tz="UTC")) & (t < pd.Timestamp(hi, tz="UTC"))]
         pt = pir["start_time"]
         pp = pir[(pt >= pd.Timestamp(lo, tz="UTC")) & (pt < pd.Timestamp(hi, tz="UTC"))]
-        by_tid = hh["_tracking_id"].isin(pir_tids) if "_tracking_id" in hh else pd.Series(False, index=hh.index)
-        # without a tracking ID: same start time
-        by_time = hh["start_time"].isin(set(pp["start_time"].dropna()))
+        by_tid = hh["_tracking_id"].isin(pir_tids)
+        # time fallback only where the history post has no tracking ID (never across two different IDs)
+        by_time = (hh["_tracking_id"] == "") & hh["start_time"].isin(set(pp["start_time"].dropna()))
         matched = (by_tid | by_time)
-        hist_tids = set(hh.get("_tracking_id", pd.Series(dtype=str))) - {""}
-        p_in_h = pp["_tracking_id"].isin(hist_tids) | pp["start_time"].isin(set(hh["start_time"].dropna()))
+        hist_tids = set(hh["_tracking_id"]) - {""}
+        notid_starts = set(hh.loc[hh["_tracking_id"] == "", "start_time"].dropna())
+        p_in_h = pp["_tracking_id"].isin(hist_tids) | pp["start_time"].isin(notid_starts)
         lines.append(f"- {name}: {len(hh)} history incidents, {int(matched.sum())} of them in the PIR list; "
                      f"{len(pp)} PIR incidents, {int(p_in_h.sum())} of them in the history snapshots")
     lines.append(f"- PIR list starts at {pir_start}")
@@ -142,7 +166,8 @@ def run() -> pd.DataFrame:
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     out.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
     pd.concat([out[["incident_id"]], extra], axis=1).to_parquet(config.WORK / f"{SOURCE}.extra.parquet", index=False)
-    print(f"{SOURCE}: {len(posts)} posts read ({posts.groupby('input').size().to_dict()}), {len(out)} incidents")
+    print(f"{SOURCE}: {len(posts)} posts read from {posts['input'].nunique()} inputs (all post blocks read), "
+          f"{len(out)} incidents")
     print("by pull:", best["pulls"].value_counts().to_dict())
     print("without tracking id:", int((best["tracking_id"] == "").sum()), "without post date:",
           int(best["post_date"].isna().sum()))

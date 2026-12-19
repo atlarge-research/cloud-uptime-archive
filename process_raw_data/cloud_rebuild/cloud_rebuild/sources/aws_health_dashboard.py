@@ -16,7 +16,8 @@ Rules (see output/aws_health_dashboard.notes.md):
 - start/end from the message text (aws_common.times_from_updates); times without a zone
   are read in US Pacific time (zoneinfo America/Los_Angeles) and flagged zone_assumed.
 - regions: region of the service id (or the overview's region_id), plus the regions of
-  the impacted services. Services without a region: regions named in the text, else none.
+  the impacted services, plus regions stated in impact sentences of the final message
+  (aws_common.locate). Scope statements from the final message only.
 """
 
 from __future__ import annotations
@@ -97,27 +98,14 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
     text_all = "\n".join(lines)
     title = ev.get("summary") or (log[-1].get("summary") if log else "") or ""
 
-    # Location
+    # Location: posting key's region + impacted services' regions + regions stated in the final account.
     primary = _service_region(service, overview)
-    others = {r for s in impacted if (r := _service_region(s, overview))}
+    others = {r for x in impacted if (r := _service_region(x, overview))}
     ov = overview.get(service) or {}
-    if primary:
-        regs = sorted({primary} | others)
-        loc = {"regions": ";".join(regs), "location_raw": ov.get("region_name") or primary,
-               "location_source": "service_id", "scope": "multi_region" if len(regs) > 1 else "regional"}
-    elif others:
-        regs = sorted(others)
-        loc = {"regions": ";".join(regs), "location_raw": ";".join(regs), "location_source": "feed_field",
-               "scope": "multi_region" if len(regs) > 1 else "unspecified"}
-    else:
-        regs = ac.text_regions(text_all)
-        scope = ac.text_scope(text_all)
-        if regs:
-            loc = {"regions": ";".join(regs), "location_raw": ";".join(r.upper() for r in regs),
-                   "location_source": "text",
-                   "scope": scope or ("multi_region" if len(regs) > 1 else "unspecified")}
-        else:
-            loc = {"regions": "", "location_raw": "", "location_source": "none", "scope": scope or "unspecified"}
+    final = ac.final_account(updates)
+    loc = ac.locate(primary, others, final,
+                    (ov.get("region_name") or primary) if primary else "",
+                    earlier=[t for _, _, t in updates])
 
     return {
         "provider": "aws", "source": SOURCE, "incident_id": f"{service}|{ev['date']}",
@@ -125,6 +113,7 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
         "title": ac.strip_html(str(title)), "description": text_all, "severity_raw": str(ev.get("status", "")),
         "start_time": start, "end_time": end, "time_source": src, "time_flags": ";".join(dict.fromkeys(flags)),
         "first_notification": first, "last_notification": last,
+        "follow_up": len(log) == 1 and bool(ac.INFO_RE.search(updates[0][2])) and "aws.amazon.com/message" in updates[0][2],
         **loc,
     }
 
@@ -140,6 +129,10 @@ def build(history: list[tuple[datetime, dict]], overview: dict) -> pd.DataFrame:
                 pulls.setdefault(row["incident_id"], []).append(f"{when:%Y-%m-%d}")
     df = pd.DataFrame(list(events.values()))
     df["pulls"] = df["incident_id"].map(lambda k: ";".join(pulls[k]))
+    n_follow = int(df["follow_up"].sum())
+    if n_follow:  # pure pointers to a post-event summary are not incidents
+        print(f"{SOURCE}: dropping {n_follow} follow-up posts: {list(df.loc[df['follow_up'], 'incident_id'])}")
+    df = df[~df["follow_up"]].drop(columns="follow_up")
     return df.sort_values(["start_time", "incident_id"]).reset_index(drop=True)
 
 

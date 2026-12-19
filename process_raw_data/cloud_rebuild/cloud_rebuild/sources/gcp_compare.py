@@ -2,8 +2,9 @@
 
     python -m cloud_rebuild.sources.gcp_compare <dir with 20xx_fixed_infra_cloud.parquet>
 
-Published GCP rows are matched to rebuilt incidents on first_notification plus service id or name:
-the feed's ``created`` time never changes between versions, while begin/end/text do.
+Published GCP rows are matched to rebuilt incidents on first_notification (within 2 min) plus
+service id or name: the feed's ``created`` / first update time never changes between versions,
+while begin/end/text do.
 """
 
 import sys
@@ -31,17 +32,30 @@ def load_published(trace_dir: Path) -> pd.DataFrame:
 
 def compare_published(df: pd.DataFrame, pub: pd.DataFrame) -> str:
     out = []
-    mine = df.assign(fn=df["first_notification"].dt.floor("s"))
-    pub = pub.assign(fn=pub["first_notification"].dt.floor("s"))
-    m = pub.reset_index().merge(
-        mine[["service_id", "service_name", "fn", "incident_id", "start_time", "end_time", "regions", "scope"]],
-        on="fn", how="left", suffixes=("", "_r"))
-    # Several rebuilt incidents can share a created time (multi-product outages): prefer the
-    # same service_id, then the same service_name. (New-era service ids are opaque product ids.)
+    # Published first_notification is the feed's 'created'; the rebuild uses the first update
+    # time, which differs from 'created' by seconds (5 incidents by > 1 h). Match within 2 min,
+    # preferring the same service_id, then the same service_name, then the nearest time.
+    mine = df[["service_id", "service_name", "first_notification", "incident_id", "start_time", "end_time",
+               "regions", "scope"]].rename(columns={"service_id": "service_id_r", "service_name": "service_name_r"})
+    pub = pub.reset_index()
+    m = pub.assign(_k=1).merge(mine.assign(_k=1), on="_k", suffixes=("", "_r")).drop(columns="_k")
+    m["_dt"] = (m["first_notification"] - m["first_notification_r"]).abs()
+    m = m[m["_dt"] <= pd.Timedelta(minutes=2)]
     same_id = (m["service_id"].astype(object) == m["service_id_r"].astype(object)).astype(int)
     same_name = (m["service_name"].astype(str).str.strip() == m["service_name_r"].astype(object)).astype(int)
     m["_rank"] = -(2 * same_id + same_name)
-    m = m.sort_values(["index", "_rank"]).drop_duplicates("index")
+    m = m.sort_values(["index", "_rank", "_dt"]).drop_duplicates("index")
+    m = pub.merge(m[["index", "incident_id", "start_time", "end_time", "regions", "scope", "_rank", "_dt"]],
+                  on="index", how="left")
+    # Fallback for rows whose 'created' is far from every update time (backdated updates):
+    # same service_id and published start within 1 day of the final begin, nearest.
+    un = m["incident_id"].isna()
+    fb = m.loc[un, ["index", "service_id", "event_start_time"]].merge(mine, left_on="service_id", right_on="service_id_r")
+    fb["_ds"] = (fb["event_start_time"] - fb["start_time"]).abs()
+    fb = fb[fb["_ds"] <= pd.Timedelta(days=1)].sort_values(["index", "_ds"]).drop_duplicates("index").set_index("index")
+    for c in ("incident_id", "start_time", "end_time", "regions", "scope"):
+        m.loc[m["index"].isin(fb.index), c] = m.loc[m["index"].isin(fb.index), "index"].map(fb[c])
+    by_start = len(fb)
     by_time_only = int(((m["_rank"] == 0) & m["incident_id"].notna()).sum())
     out.append("| year | published rows | matched rows | distinct incidents matched | rebuilt incidents (start year) | rebuilt not in published |")
     out.append("|---|---|---|---|---|---|")
@@ -55,7 +69,9 @@ def compare_published(df: pd.DataFrame, pub: pd.DataFrame) -> str:
     ds = (mm["event_start_time"] - mm["start_time"]).abs()
     de = (mm["event_end_time"] - mm["end_time"]).abs()
     out.append("")
-    out.append(f"Matched on created time only (service renamed): {by_time_only}")
+    out.append(f"Matched on time only (service renamed): {by_time_only}; exact first_notification: "
+               f"{int((m['_dt'] == pd.Timedelta(0)).sum())}, within 2 min: {int(m['_dt'].notna().sum())}, "
+               f"by service + start (fallback): {by_start}")
     out.append(f"Matched published rows: {len(mm)}; rows per matched incident: "
                f"{mm.groupby('incident_id').size().value_counts().sort_index().to_dict()}")
     out.append(f"Start equal to final feed begin: {(ds == pd.Timedelta(0)).sum()}, differs: {(ds > pd.Timedelta(0)).sum()} "

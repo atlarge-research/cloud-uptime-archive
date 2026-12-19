@@ -12,6 +12,7 @@ Prints the comparisons used in output/azure_*.notes.md:
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -78,66 +79,105 @@ def _overlap(a0, a1, b0, b1, tol=pd.Timedelta(0)):
     return (a0 <= b1 + tol) & (b0 <= a1 + tol)
 
 
-def history_vs_dashboard(h: pd.DataFrame, d: pd.DataFrame, lo="2017-11-22", hi="2020-04-22") -> None:
-    print(f"## history vs dashboard ({lo} - {hi})")
-    lo, hi = pd.Timestamp(lo, tz="UTC"), pd.Timestamp(hi, tz="UTC")
-    hh = h[(h["start_time"] >= lo) & (h["start_time"] < hi) & h["start_time"].notna()].copy()
-    dd = d[(d["start_time"] >= lo) & (d["start_time"] < hi)].copy()
-    # the dashboard interval as bounds: (previous snapshot, end]
-    dd["lo"] = pd.to_datetime(dd["_prev_snapshot"], utc=True).fillna(dd["start_time"])
-    tol = pd.Timedelta(hours=1)
+_STOP = {"azure", "rca", "pir", "issue", "issues", "and", "the", "in", "of", "for", "with", "to", "a", "on",
+         "mitigated", "investigating", "resolved", "multiple", "services", "service", "post", "incident",
+         "review", "preliminary", "final", "us", "via", "using", "impacting", "impacted", "customers",
+         "warning", "information", "critical", "non", "regional", "region", "regions", "applying", "mitigation"}
+
+
+def _words(s: str) -> set[str]:
+    return {w for w in ac.title_key(s or "").split() if w not in _STOP and len(w) > 2}
+
+
+def tids(row) -> set[str]:
+    out = set()
+    for c in ("_tracking_id", "_banner_tids"):
+        v = row.get(c)
+        if isinstance(v, str) and v:
+            out |= set(v.split(";"))
+    return out - {""}
+
+
+def match(rec: dict, dash: pd.DataFrame, tol=pd.Timedelta(hours=1)) -> tuple[str, pd.DataFrame]:
+    """Match one text incident against dashboard outages.
+
+    1. exact tracking ID (outage ID or alias) -> "tracking_id";
+    2. else time overlap (dashboard bounds: previous snapshot .. end, ±1 h), excluding outages whose
+       tracking IDs conflict with the incident's, sharing a region when both have regions;
+       "supported" if the outage's services/title share words with the incident title or a dashboard
+       service is named in the incident text, else "time_only" (a candidate, not a confirmed match);
+    3. else "none"."""
+    rt = tids(rec)
+    if rt:
+        hit = dash[dash["_tids"].map(lambda x: bool(x & rt)).astype(bool)]
+        if len(hit):
+            return "tracking_id", hit
+    if pd.isna(rec["start_time"]):
+        return "none", dash.iloc[0:0]
+    end = rec["end_time"] if pd.notna(rec["end_time"]) else rec["start_time"]
+    c = dash[_overlap(dash["lo"], dash["end_time"], rec["start_time"], end, tol)]
+    if rt:
+        c = c[c["_tids"].map(lambda x: not x or bool(x & rt)).astype(bool)]
+    if rec.get("regions"):
+        reg = set(rec["regions"].split(";"))
+        c = c[c["regions"].map(lambda s: bool(set(s.split(";")) & reg) if s else True).astype(bool)]
+    if not len(c):
+        return "none", c
+    words = _words(rec["title"])
+    text = (rec.get("title", "") + " " + ac.impact_summary(rec.get("description", ""))).lower()
+
+    def supported(r):
+        svcs = [x for x in r["service_name"].split(";") if x]
+        return bool(words & (_words(r["title"]) | {w for x in svcs for w in _words(x)})) or any(x.lower() in text for x in svcs)
+
+    sup = c[c.apply(supported, axis=1).astype(bool)]
+    return ("supported", sup) if len(sup) else ("time_only", c)
+
+
+def _prep(d: pd.DataFrame) -> pd.DataFrame:
+    d = d.copy()
+    d["lo"] = pd.to_datetime(d["_prev_snapshot"], utc=True).fillna(d["start_time"])
+    d["_tids"] = d.apply(tids, axis=1)
+    return d
+
+
+def compare(left: pd.DataFrame, d: pd.DataFrame) -> pd.DataFrame:
+    d = _prep(d)
     rows = []
-    dmatched = set()
-    for r in hh.itertuples():
-        end = r.end_time if pd.notna(r.end_time) else r.start_time
-        cand = dd[_overlap(dd["lo"], dd["end_time"], r.start_time, end, tol)]
-        if r.regions:
-            hreg = set(r.regions.split(";"))
-            cand = cand[cand["regions"].map(lambda s: bool(set(s.split(";")) & hreg) if s else True)]
-        if len(cand):
-            dmatched |= set(cand["incident_id"])
-            first = cand["start_time"].min()
-            last = cand["end_time"].max()
-            rows.append({"id": r.incident_id, "n": len(cand), "start_delay_h": (first - r.start_time).total_seconds() / 3600,
-                         "end_delay_h": (last - end).total_seconds() / 3600 if pd.notna(r.end_time) else None})
-        else:
-            rows.append({"id": r.incident_id, "n": 0})
-    m = pd.DataFrame(rows)
-    got = m[m["n"] > 0]
-    print(f"- history incidents with a start time: {len(hh)}; with >=1 overlapping dashboard incident "
-          f"(time overlap ±1 h, sharing a region when both have regions): {len(got)} ({len(got) / max(len(hh), 1):.0%})")
-    if len(got):
-        q = got["start_delay_h"].quantile([0.1, 0.5, 0.9]).round(2).to_dict()
-        e = got["end_delay_h"].dropna().quantile([0.1, 0.5, 0.9]).round(2).to_dict()
-        print(f"- dashboard first_seen - history start (h), quantiles 10/50/90%: {q}")
-        print(f"- dashboard end - history end (h), quantiles 10/50/90%: {e}")
-    print(f"- dashboard incidents in the period: {len(dd)}; overlapping a history incident: {len(dmatched)} "
-          f"({len(dmatched) / max(len(dd), 1):.0%})")
-    # dashboard "events": incidents starting at the same snapshot
-    ev = dd.groupby("start_time").size()
-    print(f"- dashboard incidents by distinct start snapshot: {len(ev)} distinct start snapshots")
+    for rec in left.to_dict("records"):
+        how, m = match(rec, d)
+        r = {"id": rec["incident_id"], "how": how, "n": len(m), "matched": ";".join(m["incident_id"])}
+        if how in ("tracking_id", "supported") and pd.notna(rec["start_time"]):
+            r["start_delay_h"] = (m["start_time"].min() - rec["start_time"]).total_seconds() / 3600
+            if pd.notna(rec["end_time"]):
+                r["end_delay_h"] = (m["end_time"].max() - rec["end_time"]).total_seconds() / 3600
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def history_vs_dashboard(h: pd.DataFrame, d: pd.DataFrame, lo="2017-11-22", hi="2020-04-22") -> None:
+    print(f"## history vs dashboard outages ({lo} - {hi})")
+    lo, hi = pd.Timestamp(lo, tz="UTC"), pd.Timestamp(hi, tz="UTC")
+    hh = h[(h["start_time"] >= lo) & (h["start_time"] < hi)]
+    dd = d[(d["start_time"] >= lo) & (d["start_time"] < hi)]
+    m = compare(hh, dd)
+    print(f"- history incidents with a start time: {len(hh)}; match: {m['how'].value_counts().to_dict()}")
+    ok = m[m["how"].isin(["tracking_id", "supported"])]
+    if len(ok):
+        print(f"- confirmed matches: dashboard first_seen - history start (h) 10/50/90%: "
+              f"{ok['start_delay_h'].quantile([0.1, 0.5, 0.9]).round(2).to_dict()}; end delay: "
+              f"{ok['end_delay_h'].dropna().quantile([0.1, 0.5, 0.9]).round(2).to_dict()}")
+    conf = set(";".join(ok["matched"]).split(";")) - {""}
+    cand = set(";".join(m.loc[m["how"] == "time_only", "matched"]).split(";")) - {""}
+    print(f"- dashboard outages in the period: {len(dd)}; confirmed by a history incident: {len(conf)}; "
+          f"only time-overlapping candidates: {len(cand - conf)}")
 
 
 def pir_vs_dashboard(p: pd.DataFrame, d: pd.DataFrame) -> None:
-    print("## PIR vs dashboard (all years)")
-    d = d.copy()
-    d["lo"] = pd.to_datetime(d["_prev_snapshot"], utc=True).fillna(d["start_time"])
-    tol = pd.Timedelta(hours=1)
-    tids = set()
-    for s in d["_banner_tids"].fillna(""):
-        tids |= set(x for x in s.split(";") if x)
-    out = []
-    p = p.rename(columns={"_tracking_id": "tracking_id"})
-    for r in p[p["start_time"].notna()].itertuples():
-        end = r.end_time if pd.notna(r.end_time) else r.start_time
-        cand = d[_overlap(d["lo"], d["end_time"], r.start_time, end, tol)]
-        if r.regions:
-            hreg = set(r.regions.split(";"))
-            cand = cand[cand["regions"].map(lambda s: bool(set(s.split(";")) & hreg) if s else True)]
-        out.append({"year": r.start_time.year, "match": len(cand) > 0, "tid_banner": r.tracking_id in tids})
-    o = pd.DataFrame(out)
-    print(o.groupby("year").agg(pir=("match", "size"), with_dashboard_overlap=("match", "sum"),
-                                tracking_id_in_banner=("tid_banner", "sum")).to_string())
+    print("## PIR vs dashboard outages (all years)")
+    m = compare(p, d).merge(p[["incident_id", "start_time"]], left_on="id", right_on="incident_id")
+    m["year"] = m["start_time"].dt.year
+    print(m.groupby(["year", "how"]).size().unstack(fill_value=0).to_string())
 
 
 def known(h, p, d) -> None:
@@ -147,41 +187,51 @@ def known(h, p, d) -> None:
     k = pd.read_csv(KNOWN)
     k = k[k["provider"] == "azure"]
     print("## known incidents")
-    d = d.copy()
-    d["lo"] = pd.to_datetime(d["_prev_snapshot"], utc=True).fillna(d["start_time"])
+    dp = _prep(d)
     for r in k.itertuples():
         s, e = pd.Timestamp(r.start_utc), pd.Timestamp(r.end_utc)
+        tid = ""
+        mt = re.search(r"\(([A-Z0-9_]{4}-[A-Z0-9_]{3})\)", r.name)
+        if mt:
+            tid = mt.group(1)
         line = [f"- {r.name} ({s:%Y-%m-%d %H:%M} - {e:%Y-%m-%d %H:%M})"]
         for name, df in (("history", h), ("pir", p)):
-            hit = df[(df["start_time"] - s).abs() <= pd.Timedelta(hours=2)]
+            hit = df[df["_tracking_id"] == tid] if tid else df.iloc[0:0]
+            if not len(hit):
+                hit = df[(df["start_time"] - s).abs() <= pd.Timedelta(hours=2)]
+                if tid:
+                    hit = hit[hit["_tracking_id"].isin(["", tid])]
             if len(hit):
                 x = hit.iloc[0]
                 line.append(f"{name}: {x['start_time']:%m-%d %H:%M}-{x['end_time']:%m-%d %H:%M} regions={x['regions'] or '-'} scope={x['scope']}"
                             if pd.notna(x["end_time"]) else f"{name}: start {x['start_time']:%m-%d %H:%M}, no end")
             else:
                 line.append(f"{name}: -")
-        dh = d[_overlap(d["lo"], d["end_time"], s, e)]
-        if len(dh):
-            line.append(f"dashboard: {len(dh)} incidents, first_seen {dh['start_time'].min():%m-%d %H:%M}, "
-                        f"end {dh['end_time'].max():%m-%d %H:%M}, services {', '.join(dh['service_name'].head(4))}")
+        rec = {"incident_id": r.name, "start_time": s, "end_time": e, "regions": r.regions if isinstance(r.regions, str) else "",
+               "title": r.name, "description": r.quote, "_tracking_id": tid}
+        how, m = match(rec, dp)
+        if len(m):
+            line.append(f"dashboard ({how}): {', '.join(m['incident_id'])}, first_seen {m['start_time'].min():%m-%d %H:%M}, "
+                        f"end {m['end_time'].max():%m-%d %H:%M}, {len(set(';'.join(m['service_name']).split(';')))} services")
         else:
             line.append("dashboard: -")
         print("; ".join(line))
 
 
-def coverage(h, p, d) -> None:
+def coverage(h, p, d, c) -> None:
     print("## per-year counts (by start_time)")
     y = lambda df: df["start_time"].dt.year
-    ev = d.groupby(y(d))["start_time"].nunique()
     poll = d.assign(p=d["time_flags"].str.split(";").str[0]).groupby([y(d), "p"]).size().unstack(fill_value=0)
     t = pd.DataFrame({
         "history": h.groupby(y(h)).size(),
         "pir": p.groupby(y(p)).size(),
-        "dashboard_incidents": d.groupby(y(d)).size(),
-        "dashboard_start_snapshots": ev,
-        "dashboard_services": d.groupby(y(d))["service_name"].nunique(),
+        "dashboard_cells": c.groupby(y(c)).size(),
+        "dashboard_cell_services": c.groupby(y(c))["service_name"].nunique(),
+        "dashboard_outages": d.groupby(y(d)).size(),
+        **{f"outage_rule{k}": d[d["_rule"] == k].groupby(y(d)).size() for k in (1, 2, 3)},
     }).fillna(0).astype(int)
     print(t.join(poll).to_string())
+    print("outage size (services):", d["_n_services"].describe().round(1).to_dict())
     print("history without start:", int(h["start_time"].isna().sum()), "without end:", int(h["end_time"].isna().sum()))
     print("pir without start:", int(p["start_time"].isna().sum()), "without end:", int(p["end_time"].isna().sum()))
     for name, df in (("history", h), ("pir", p), ("dashboard", d)):
@@ -203,7 +253,8 @@ def history_not_in_pir(h, p) -> None:
 
 def main() -> None:
     h, p, d = load("azure_status_history"), load("azure_pir_history"), load("azure_dashboard")
-    coverage(h, p, d)
+    c = load("azure_dashboard_cells")
+    coverage(h, p, d, c)
     history_not_in_pir(h, p)
     history_vs_published(h)
     history_vs_dashboard(h, d)
