@@ -48,7 +48,7 @@ def scan_month(provider: str, month_zip: str) -> list[dict]:
     """Read one month zip and return one manifest row per (snapshot, file)."""
     _, wanted = config.PROVIDER_FILES[provider]
     rows = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     with zipfile.ZipFile(month_zip) as mz:
         for day_name in sorted(n for n in mz.namelist() if n.endswith(".zip")):
             with zipfile.ZipFile(io.BytesIO(mz.read(day_name))) as dz:
@@ -61,9 +61,9 @@ def scan_month(provider: str, month_zip: str) -> list[dict]:
                         continue
                     data = dz.read(entry)
                     sha = hashlib.sha1(data).hexdigest()
-                    if sha not in seen:
+                    if (sha, name) not in seen:
                         _store(provider, sha, name, data)
-                        seen.add(sha)
+                        seen.add((sha, name))
                     rows.append(
                         {
                             "provider": provider,

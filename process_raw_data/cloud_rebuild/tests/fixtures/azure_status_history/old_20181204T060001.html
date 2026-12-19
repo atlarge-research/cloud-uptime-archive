@@ -1,0 +1,55 @@
+<html><head><meta charset="utf-8"><title>Azure status history</title></head><body><section class="section" aria-label="Service status history"><div class="row row-size3 column" id="history-results-container">
+            
+
+
+        <div class="row column">
+            <h2>December 2018</h2>
+        </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">12/4</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">Intermittent Network Degradation - South Central US - Mitigated</h3>
+<div style='color: #000000; font-family: "Segoe UI", "Helvetica Neue", "Apple Color Emoji", "Segoe UI Emoji", Helvetica, Arial, sans-serif; font-size: 14px; font-style: normal; font-weight: normal; letter-spacing: normal; orphans: 2; text-align: start; text-indent: 0px; text-transform: none; white-space: normal; widows: 2; word-spacing: 0px'></div><p style="margin-bottom: .0001pt; line-height: normal"></p><p><strong>Summary of impact:</strong> Between 02:48 UTC and 04:52 UTC on 04 Dec 2018,
+a subset of customers in South Central US may have experienced degraded
+performance, network drops or time outs when accessing Azure resources hosted
+in this region. Applications and resources that retried connections or requests
+may have succeeded due to multiple redundant network devices and routes
+available within Azure data centers.</p><p style="margin-bottom: .0001pt; line-height: normal"> </p><p style="margin-bottom: .0001pt; line-height: normal"></p><p><strong>Preliminary root cause and mitigation:</strong> Two network devices in the
+South Central US region experienced an issue updating routing information for
+packet forwarding.<br>The Azure Fabric failed to automatically remove these devices from service and
+continued to drop a fraction of the network packets passed through these
+devices.  Once identified and manually removed from service by Azure
+engineers the network automatically recovered utilizing alternate network
+devices.</p><p style="margin-bottom: .0001pt; line-height: normal"> </p><p style="margin-bottom: .0001pt; line-height: normal"></p><p><strong>Next steps:</strong> Engineers will continue to investigate to establish
+the full root cause. A full Root Cause Analysis will be provided in
+approximately 72 hours. To stay informed on any issues, maintenance events, or
+advisories, create service health alerts (<a href="https://www.aka.ms/ash-alerts" class="wa-link-status">https://www.aka.ms/ash-alerts</a>) and
+you will be notified via your preferred communication channel(s): email, SMS,
+webhook, etc.</p><div><p style="margin-bottom: .0001pt; line-height: normal"></p><p style="margin-top: 2.0pt; margin-right: 0in; margin-bottom: 2.0pt; margin-left: 0in; line-height: normal"></p><p style="margin-top: 2.0pt; margin-right: 0in; margin-bottom: 2.0pt; margin-left: 0in; line-height: normal"></p></div>
+                </div>
+            </div>
+        <div class="row column">
+            <h2>November 2018</h2>
+        </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">11/29</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">Azure Data Lake Store/Data Lake Analytics - North Europe</h3>
+<p></p><p><strong>Summary of impact:</strong> Between 08:30 and 13:39 UTC on 29 Nov 2018, a subset of customers using Azure Data Lake Store and/or Data Lake Analytics may have experienced difficulties accessing resources hosted in this region. Data ingress or egress operations may have also timed-out or failed. Azure Data Lake Analytics customers may have experienced job failures. In addition, customers using other services with dependencies upon Azure Data Lake Store resources in this region - such as Databricks, Data Catalog, HDInsight and Data Factory - may also have experienced downstream impact. </p><p><strong>Preliminary root cause:</strong> A scheduled power maintenance in a datacenter in North Europe resulted in a small number of hardware instances becoming unhealthy. As result of this, Data Lake Store resources hosted on the impacted hardware became temporarily unavailable to customers. </p><p><strong>Mitigation:</strong> The power maintenance task was cancelled and the impacted hardware was restarted. This returned the affected services hosted on this hardware to a healthy state, mitigating the impact for customers. </p><p><strong>Next steps:</strong> Engineers will continue to investigate to establish the full root cause of why the power maintenance task failed and prevent future occurrences.</p>
+                </div>
+            </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">11/28</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">Storage - West US 2</h3>
+<p></p><p><strong>Summary of impact:</strong> Between 04:20 and 12:30 UTC on 28 Nov 2018, a subset of Storage customers in West US 2 may have experienced difficulties connecting to resources hosted in this region. Customers using resources dependent on Storage may have also seen impact. </p><p><strong>Preliminary root cause:</strong> Engineers determined that a recent deployment task introduced an incorrect backend authentication setting. As a result, some resources attempting to connect to storage endpoints in the region experienced failures. </p><p><strong>Mitigation:</strong> Engineers developed an update designed to refresh the incorrect authentication setting. A staged deployment of this update was then applied to the impacted storage nodes to mitigate the issue. In a small number of cases, where application of the fix was not possible, impacted nodes were removed from active rotation for further examination. </p><p><strong>Next steps:</strong> Engineers will review deployment procedures to prevent future occurrences and a full root cause analysis will be completed. To stay informed on any issues, maintenance events, or advisories, create service health alerts (<a href="https://www.aka.ms/ash-alerts" class="wa-link-status">https://www.aka.ms/ash-alerts</a>) and you will be notified via your preferred communication channel(s): email, SMS, webhook, etc.</p>
+                </div>
+            </div>
+            </div>
+        </section></body></html>

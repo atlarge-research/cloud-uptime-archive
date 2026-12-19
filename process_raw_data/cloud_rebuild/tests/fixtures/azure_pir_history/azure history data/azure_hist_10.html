@@ -1,0 +1,124 @@
+
+
+
+        <div class="row col-12 margin-top-bottom-40 month-title-container">
+            <h2>September 2020</h2>
+        </div>
+        <div class="month-incident-container-wrapper">
+            <div class="month-incident-container">
+                    <div class="row">
+                        <h2 class="col-sm-1 incident-history-day">
+                            28
+                        </h2>
+                        <div class="col-sm-11 incident-history-item">
+                            <button class="row incident-history-header" type="button" data-toggle="collapse" data-target="#incident-history-collapse-SM79-F88" aria-expanded="false" aria-controls="incident-history-collapse-SM79-F88">
+                                <span class="hide-text">09/28/2020</span>
+                                <div class="col-md-8 incident-history-title">
+                                    RCA - Authentication errors across multiple Microsoft services and Azure Active Directory integrated applications
+                                </div>
+                                <div class="col-md-3 incident-history-tracking-id">
+                                    Tracking ID: SM79-F88
+                                </div>
+                                <div class="col-md-1 incident-history-chevron">
+                                    <span class="chevron-down"></span>
+                                    <span class="chevron-up"></span>
+                                </div>
+                            </button>
+                            <div class="row">
+                                <div class="collapse incident-history-collapse" id="incident-history-collapse-SM79-F88">
+                                    <div class="card-body">
+                                        <p><strong>Summary of Impact:</strong> Between
+approximately 21:25 UTC on September 28, 2020 and 00:23 UTC on September 29,
+2020, customers may have encountered errors performing authentication
+operations for all Microsoft and third-party applications and services that
+depend on Azure Active Directory (Azure AD) for authentication. Applications
+using Azure AD B2C for authentication were also impacted.&nbsp;<br><br>Users who were not already authenticated to cloud services using Azure AD were
+more likely to experience issues and may have seen multiple authentication
+request failures corresponding to the average availability numbers shown below.
+These have been aggregated across different customers and workloads.</p><ul><li>Europe:
+81% success rate for the duration of the incident.</li><li>Americas: 17% success rate for the duration of the incident, improving to 37% just before mitigation.</li><li>Asia: 72% success rate in the first 120 minutes of the incident. As business-hours peak traffic started, availability dropped to 32% at its lowest.</li><li>Australia:
+37% success rate for the duration of the incident.</li></ul><p>Service was restored to normal operational availability for
+the majority of customers by 00:23 UTC on September 29, 2020, however, we
+observed infrequent authentication request failures which may have impacted
+customers until 02:25 UTC.<br><br>Users who had authenticated prior to the impact start time were less likely to
+experience issues depending on the applications or services they were
+accessing.&nbsp;<br><br>Resilience measures in place protected Managed Identities services for Virtual
+Machines, Virtual Machine Scale Sets, and Azure Kubernetes Services with an
+average availability of 99.8% throughout the duration of the incident.&nbsp;</p><p><strong>Root Cause: </strong>On September 28 at 21:25 UTC, a service
+update targeting an internal validation test ring was deployed, causing a crash
+upon startup in the Azure AD backend services. A latent code defect in the
+Azure AD backend service Safe Deployment Process (SDP) system caused this to
+deploy directly into our production environment, bypassing our normal
+validation process.&nbsp;</p><p>Azure AD is designed to be a geo-distributed service
+deployed in an active-active configuration with multiple partitions across
+multiple data centers around the world, built with isolation boundaries.
+Normally, changes initially target a validation ring that contains no customer
+data, followed by an inner ring that contains Microsoft only users, and lastly our
+production environment. These changes are deployed in phases across five rings
+over several days.</p><p>In this case, the SDP system failed to correctly target the
+validation test ring due to a latent defect that impacted the system’s ability
+to interpret deployment metadata. Consequently, all rings were targeted
+concurrently. The incorrect deployment caused service availability to degrade.</p><p>Within minutes of impact, we took steps to revert the change
+using automated rollback systems which would normally have limited the duration
+and severity of impact. However, the latent defect in our SDP system had
+corrupted the deployment metadata, and we had to resort to manual rollback
+processes. This significantly extended the time to mitigate the issue.</p><p><strong>Mitigation:</strong> Our monitoring detected the service degradation within minutes of initial impact, and we engaged immediately to initiate troubleshooting. The following mitigation activities were undertaken:</p><ul><li>The
+impact started at 21:25 UTC, and within 5 minutes our monitoring detected an
+unhealthy condition and engineering was immediately engaged.</li><li>Over
+the next 30 minutes, in concurrency with troubleshooting the issue, a series of
+steps were undertaken to attempt to minimize customer impact and expedite
+mitigation. This included proactively scaling out some of the Azure AD services
+to handle anticipated load once a mitigation would have been applied and
+failing over certain workloads to a backup Azure AD Authentication system.</li><li>At
+22:02 UTC, we established the root cause, began remediation, and initiated our
+automated rollback mechanisms.</li><li>Automated
+rollback failed due to the corruption of the SDP metadata. At 22:47 UTC we
+initiated the process to manually update the service configuration which
+bypasses the SDP system, and the entire operation completed by 23:59 UTC.</li><li>By
+00:23 UTC enough backend service instances returned to a healthy state to reach
+normal service operational parameters.</li><li>All
+service instances with residual impact were recovered by 02:25 UTC.</li></ul><p><strong>Next Steps:</strong> We sincerely apologize for the impact to affected customers. We are continuously taking steps to improve the Microsoft Azure Platform and our processes to help ensure such incidents do not occur in the future. In this case, this includes (but is not limited to) the following:</p><p><span style="font-family: Calibri, sans-serif; font-size: 11pt"></span>We have already completed<span style="font-family: Calibri, sans-serif"><span style="font-size: 14.6667px"></span></span></p><ul><li>Fixed
+the latent code defect in the Azure AD backend SDP system.</li><li>Fixed
+the existing rollback system to allow restoring the last known-good metadata to
+protect against corruption.</li><li>Expand
+the scope and frequency of rollback operation drills.</li></ul><p>The remaining steps include</p><ul><li>Apply
+additional protections to the Azure AD service backend SDP system to prevent
+the class of issues identified here.</li><li>Expedite
+the rollout of Azure AD backup authentication system to all key services as a
+top priority to significantly reduce the impact of a similar type of issue in
+the future.</li><li>Onboard
+Azure AD scenarios to the automated communications pipeline which posts initial
+communication to affected customers within 15 minutes of impact.</li></ul><p><strong>Provide Feedback:</strong> Please help us improve the Azure customer communications experience by taking our survey: <a href="https://aka.ms/AzurePIRSurvey" class="wa-link-status">https://aka.ms/AzurePIRSurvey</a></p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <h2 class="col-sm-1 incident-history-day">
+                            18
+                        </h2>
+                        <div class="col-sm-11 incident-history-item">
+                            <button class="row incident-history-header" type="button" data-toggle="collapse" data-target="#incident-history-collapse-SMSC-FS0" aria-expanded="false" aria-controls="incident-history-collapse-SMSC-FS0">
+                                <span class="hide-text">09/18/2020</span>
+                                <div class="col-md-8 incident-history-title">
+                                    RCA - Azure Storage Premium File Shares - East US
+                                </div>
+                                <div class="col-md-3 incident-history-tracking-id">
+                                    Tracking ID: SMSC-FS0
+                                </div>
+                                <div class="col-md-1 incident-history-chevron">
+                                    <span class="chevron-down"></span>
+                                    <span class="chevron-up"></span>
+                                </div>
+                            </button>
+                            <div class="row">
+                                <div class="collapse incident-history-collapse" id="incident-history-collapse-SMSC-FS0">
+                                    <div class="card-body">
+                                        <p><strong>Summary of Impact:</strong> Between 11:30 UTC and 19:51 UTC on 18 Sep 2020, a subset of customers using Azure Storage Premium File Shares in East US may have experienced issues accessing services. Other downstream services may have seen impact or experienced service degradation.</p><p><strong>Root Cause:</strong> On a single storage scale unit in East US, a feature was applied to optimize the performance of IO operations. The feature contained a code bug in an infrequent error path, which when hit would cause a storage front end process to become unhealthy. The incident started when a small number of clients entered an invalid state, triggered by a combination of a routine network maintenance operations which happened on the storage scale unit at the time and a code bug on the client side. This caused the faulty error path to be hit more frequently. The series of events led to multiple front ends becoming unhealthy, which resulted in failed requests and increased latencies for the duration of the incident.</p><p><strong>Mitigation:</strong> We mitigated the incident by applying a configuration change to disable the performance optimization feature that introduced the bug. Once the front end processes became healthy again, we applied another configuration change to balance the load across the front ends in order to speed up the recovery.</p><p><strong>Next Steps:</strong> We sincerely apologize for the impact to affected customers. We are continuously taking steps to improve the Microsoft Azure Platform and our processes to help ensure such incidents do not occur in the future. In this case, this includes (but is not limited to) the following actions:</p><ul><li>The performance optimization feature has been temporarily disabled in other storage scale units in order to prevent similar incidents until the code fix is deployed.</li><li>A code fix has been developed and will be validated and deployed before re-enabling the performance optimization feature.</li><li>Improving testing and validation to help catch similar issues before they roll out to production.</li><li>Investigating the reason why the monitoring system did not trigger an early warning alert when the front end processes started failing.</li></ul><p><strong>Provide Feedback:</strong> Please help us improve the Azure customer communications experience by taking our survey: <a href="https://aka.ms/AzurePIRSurvey" class="wa-link-status">https://aka.ms/AzurePIRSurvey</a></p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    

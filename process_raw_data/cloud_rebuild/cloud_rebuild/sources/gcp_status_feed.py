@@ -1,0 +1,273 @@
+"""GCP incidents from the snapshot status feed (json-feed.html, Nov 2017 - Apr 2025).
+
+The feed is a rolling ~1-year window of incidents, so every distinct version is parsed
+and observations are merged per incident:
+- fields (title, times, updates, locations) come from the latest version holding it;
+- first_seen / last_seen are the first / last snapshot holding it.
+
+Keys: old-era records are keyed ``<service_key>/<number>`` (as in the old incident URL),
+new-era records by ``id``. Records alive at the format switch (20 Apr 2021) are linked
+1:1 by (begin, service_name) and keep their old-era key.
+See output/gcp_status_feed.notes.md.
+"""
+
+import json
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+
+import pandas as pd
+
+from .. import config, inventory, schema
+from . import gcp_common as gc
+
+SOURCE = "gcp_status_feed"
+FILE = "json-feed.html"
+PULL = "upto_may_2025/gcp_provider.parquet"
+# An incident leaving the feed this long before it would age out of the ~1-year window
+# is flagged removed_from_feed.
+WINDOW_DAYS = 300
+# Flag text_window_differs when the window stated in the text is further than this from begin/end.
+TEXT_WINDOW_TOLERANCE = pd.Timedelta(minutes=30)
+
+
+def _scan(sha: str) -> list[tuple]:
+    return scan_records(json.loads(inventory.read_doc("gcp", sha, FILE)))
+
+
+def scan_records(recs: list[dict]) -> list[tuple]:
+    """Pass 1: (key, era, begin_utc, service_name, public) per record of one version."""
+    return [
+        (gc.incident_key(r), "new" if r.get("id") else "old", gc.to_utc(r.get("begin")),
+         (r.get("service_name") or "").strip(), r.get("public", True))
+        for r in recs
+    ]
+
+
+def _extract(sha: str, keys: frozenset) -> dict:
+    recs = json.loads(inventory.read_doc("gcp", sha, FILE))
+    return {k: r for r in recs if (k := gc.incident_key(r)) in keys}
+
+
+def link_eras(scans: list[list[tuple]], vers: pd.DataFrame) -> dict[str, str]:
+    """Map new-era id -> old-era key for records present at the format switch.
+
+    Uses the last old-format version and the first new-format version and matches on
+    (begin, service_name); requires a 1:1 match.
+    """
+    eras = [{s[1] for s in sc} for sc in scans]
+    olds = [i for i, e in enumerate(eras) if e == {"old"}]
+    news = [i for i, e in enumerate(eras) if "new" in e]
+    if not olds or not news:
+        return {}
+    last_old, first_new = max(olds), min(news)
+    assert first_new == last_old + 1, (last_old, first_new)
+    old = defaultdict(list)
+    for key, _, begin, name, _ in scans[last_old]:
+        old[(begin, name)].append(key)
+    new = defaultdict(list)
+    for key, _, begin, name, _ in scans[first_new]:
+        new[(begin, name)].append(key)
+    link = {}
+    for k, ids in new.items():
+        if k in old:
+            assert len(ids) == 1 and len(old[k]) == 1, (k, ids, old[k])
+            link[ids[0]] = old[k][0]
+    print(f"era link: {len(link)} of {len(scans[first_new])} first new-format records matched "
+          f"({len(scans[last_old])} in last old-format version)")
+    return link
+
+
+def load_pull_locations() -> dict[str, list[dict]]:
+    """Location dicts per incident id from the GCP pull (rows with a real id)."""
+    path = config.PULLS / PULL
+    if not path.exists():
+        print(f"pull not found: {path}")
+        return {}
+    p = pd.read_parquet(path)
+    out: dict[str, list[dict]] = {}
+    for r in p[p["id"].ne("dummy")].itertuples():
+        locs = gc.feed_locations({
+            "currently_affected_locations": r.currently_affected_locations,
+            "previously_affected_locations": r.previously_affected_locations,
+            "updates": list(r.updates) if r.updates is not None else [],
+        })
+        if locs:
+            out.setdefault(r.id, []).extend(locs)
+    return out
+
+
+def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None, last_snapshot) -> dict:
+    flags = []
+    start = gc.to_utc(rec.get("begin"))
+    end = gc.to_utc(rec.get("end"))
+    if pd.isna(start):
+        flags.append("no_start")
+    if pd.isna(end):
+        flags.append("no_end")
+    if pd.notna(start) and pd.notna(end) and end < start:
+        flags.append("end_before_start")
+        end = pd.NaT
+    ups = gc.updates_of(rec)
+    whens = [gc.to_utc(u.get("when") or u.get("created")) for u in ups]
+    whens = [w for w in whens if pd.notna(w)]
+    first_n = gc.to_utc(rec.get("created")) if rec.get("created") else (min(whens) if whens else pd.NaT)
+    last_n = max(whens) if whens else gc.to_utc(rec.get("modified"))
+    if not obs["public"]:
+        flags.append("not_public")
+    if obs["last_seen"] < last_snapshot and pd.notna(start) and (obs["last_seen"] - start).days < WINDOW_DAYS:
+        flags.append("removed_from_feed")
+
+    # Impact window stated in the text: kept for the notes only (not in the schema).
+    tw = gc.text_window(rec)
+    tw_diff = pd.NaT
+    if tw and pd.notna(start):
+        diffs = [abs(tw[0] - start)] + ([abs(tw[1] - end)] if pd.notna(end) else [])
+        tw_diff = max(diffs)
+        if tw_diff > TEXT_WINDOW_TOLERANCE:
+            flags.append("text_window_differs")
+
+    title = gc.plain_text(rec.get("external_desc") or "")
+    desc = gc.description(rec)
+
+    # Locations: feed fields > pull (by id) > text.
+    loc = None
+    locs = gc.feed_locations(rec)
+    if locs:
+        loc = gc.classify_locations(locs) | {"location_source": "feed_field"}
+    elif locs is None:
+        pid = rec.get("id") or alias
+        if pid and pull_locs.get(pid):
+            loc = gc.classify_locations(pull_locs[pid]) | {"location_source": "feed_field"}
+            flags.append("location_from_pull")
+    if loc is None or (not loc["regions"] and loc["scope"] == "unspecified"):
+        loc = gc.text_location(title, desc)
+
+    service_name = (rec.get("service_name") or "").strip()
+    products = [p.get("title", "").strip() for p in rec.get("affected_products") or []]
+    if service_name == "Multiple Products" and products:
+        service_name = "; ".join(products)
+
+    return {
+        "provider": "gcp",
+        "source": SOURCE,
+        "incident_id": key,
+        "service_id": rec.get("service_key") or (rec["affected_products"][0].get("id", "") if len(products) == 1 else ""),
+        "service_name": service_name,
+        "title": title,
+        "description": desc,
+        "severity_raw": str(rec.get("severity") or ""),
+        "start_time": start,
+        "end_time": end,
+        "time_source": "feed",
+        "time_flags": ";".join(flags),
+        "first_notification": first_n,
+        "last_notification": last_n,
+        "first_seen": obs["first_seen"],
+        "last_seen": obs["last_seen"],
+        **loc,
+        # dropped by schema.conform; used for the notes statistics
+        "_text_start": tw[0] if tw else pd.NaT,
+        "_text_end": tw[1] if tw else pd.NaT,
+        "_text_form": tw[2] if tw else "",
+        "_text_raw": tw[3] if tw else "",
+        "_text_diff": tw_diff,
+    }
+
+
+def build(vers: pd.DataFrame, scans: list[list[tuple]], records: dict, link: dict, pull_locs: dict) -> pd.DataFrame:
+    """Merge per-version observations; ``records[key]`` is the record from its latest version."""
+    obs: dict[str, dict] = {}
+    for i, sc in enumerate(scans):
+        v = vers.iloc[i]
+        for key, _, _, _, public in sc:
+            key = link.get(key, key)
+            o = obs.setdefault(key, {"first_seen": v.first_seen, "last_seen": v.last_seen, "public": public})
+            o["first_seen"] = min(o["first_seen"], v.first_seen)
+            if v.last_seen >= o["last_seen"]:
+                o["last_seen"] = v.last_seen
+                o["public"] = public
+    alias = {old: new for new, old in link.items()}
+    last_snapshot = vers["last_seen"].max()
+    rows = [build_row(k, records[k], obs[k], pull_locs, alias.get(k), last_snapshot) for k in obs]
+    return pd.DataFrame(rows)
+
+
+def latest_versions(vers: pd.DataFrame, scans, link) -> dict[int, set]:
+    """Version index -> keys (as stored in that version) for which it is the latest version."""
+    best: dict[str, tuple] = {}
+    for i, sc in enumerate(scans):
+        ls = vers.iloc[i].last_seen
+        for key, *_ in sc:
+            canon = link.get(key, key)
+            if canon not in best or ls >= best[canon][0]:
+                best[canon] = (ls, i, key)
+    need: dict[int, set] = defaultdict(set)
+    for canon, (_, i, key) in best.items():
+        need[i].add(key)
+    return need
+
+
+def build_from_docs(docs: list[tuple], pull_locs: dict | None = None) -> pd.DataFrame:
+    """In-memory variant of run() for tests: docs = [(first_seen, last_seen, records), ...]."""
+    docs = sorted(docs, key=lambda d: pd.Timestamp(d[0]))
+    vers = pd.DataFrame({"first_seen": [pd.Timestamp(d[0]) for d in docs],
+                         "last_seen": [pd.Timestamp(d[1]) for d in docs]})
+    scans = [scan_records(d[2]) for d in docs]
+    link = link_eras(scans, vers)
+    records = {}
+    for i, keys in latest_versions(vers, scans, link).items():
+        for r in docs[i][2]:
+            if (k := gc.incident_key(r)) in keys:
+                records[link.get(k, k)] = r
+    df = build(vers, scans, records, link, pull_locs or {})
+    return schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+
+
+def text_window_stats(df: pd.DataFrame) -> None:
+    """Print how often the impact window stated in the text differs from the feed begin/end."""
+    y = df["start_time"].dt.year
+    has = df["_text_start"].notna()
+    differs = df["time_flags"].str.contains("text_window_differs")
+    t = pd.DataFrame({"rows": y.value_counts(), "text_window": has.groupby(y).sum(),
+                      "differs_>30min": differs.groupby(y).sum()}).fillna(0).astype(int).sort_index()
+    print("text window per year:\n" + t.to_string())
+    print("text window form: " + str(df.loc[has, "_text_form"].value_counts().to_dict()))
+    top = df[differs].sort_values("_text_diff", ascending=False).head(10)
+    print("largest text-window differences:")
+    fmt = lambda t: "NaT" if pd.isna(t) else f"{t:%Y-%m-%d %H:%M}"
+    for _, r in top.iterrows():
+        print(f"  {r.incident_id} | feed {fmt(r.start_time)} - {fmt(r.end_time)} | "
+              f"text {fmt(r._text_start)} - {fmt(r._text_end)} | diff {r._text_diff} | {r._text_raw[:110]}")
+
+
+def summarize(df: pd.DataFrame) -> None:
+    y = df["start_time"].dt.year
+    print("rows per start year:\n" + y.value_counts().sort_index().to_string())
+    print("location_source per year:\n" + pd.crosstab(y, df["location_source"]).to_string())
+    print("scope per year:\n" + pd.crosstab(y, df["scope"]).to_string())
+    flags = df["time_flags"].str.split(";").explode()
+    print("flags:\n" + flags[flags != ""].value_counts().to_string())
+
+
+def run() -> pd.DataFrame:
+    vers = inventory.versions("gcp", FILE)
+    with ProcessPoolExecutor(max_workers=config.WORKERS) as pool:
+        scans = list(pool.map(_scan, vers["sha1"], chunksize=8))
+        print(f"pass 1: {len(scans)} versions scanned", flush=True)
+        link = link_eras(scans, vers)
+        need = latest_versions(vers, scans, link)
+        futs = [pool.submit(_extract, vers.sha1[i], frozenset(keys)) for i, keys in sorted(need.items())]
+        records = {}
+        for f in futs:
+            for key, rec in f.result().items():
+                records[link.get(key, key)] = rec
+    print(f"pass 2: {len(records)} incidents from {len(need)} versions", flush=True)
+    df = build(vers, scans, records, link, load_pull_locations())
+    text_window_stats(df)
+    df = schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+    problems = schema.validate(df)
+    assert problems == [], problems
+    config.OUTPUT.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
+    summarize(df)
+    return df

@@ -1,0 +1,151 @@
+
+
+
+        <div class="row column">
+            <h2>October 2020</h2>
+        </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">10/19</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">RCA - Azure Resource Manager - Issues accessing Azure resources via ARM (Tracking ID ZLXD-HT8)</h3>
+<p><strong>Summary of Impact:</strong> Between 19:07 UTC and 22:20 UTC on 19 Oct 2020, a subset of customers using resources that leverage Azure Resource Manager (ARM) may have received intermittent errors while accessing or performing service management operations - such as create, update, delete - for multiple resources from the Azure portal or when using CLI.<br><br><strong>Root Cause:</strong> The issue was caused by a misconfiguration in the broad phase of a deployment for ARM services, which resulted in unanticipated utilization of a single partition of Cosmos DB. The impact period was due to the normal organic increase in requests exceeding limits for that single Cosmos DB partition, which triggered throttling on those requests, and as a result, the failures or errors were received for those ARM requests.&nbsp; We were alerted to impact based on internal telemetry at 19:07 UTC and commenced investigation. By 20:30 UTC the impact had become more widespread.</p><p>During integration testing and in the early phases of the rollout, in-line with safe deployment practices, the deployment did not show any problems or regression.<br><br><strong>Mitigation:</strong> A recent deployment was identified as the likely root cause. In parallel, teams worked to disable the calls to Cosmos DB, which were introduced by the deployment while also scaling up the Cosmos DB instance, which collectively mitigated the impact. By 21:15 UTC telemetry showed the expected decrease in errors and by 22:20 UTC impact had subsided.<br><br><strong>Next Steps:</strong> We apologize for the impact to affected customers. We are continuously taking steps to improve the Microsoft Azure Platform and our processes to help ensure such incidents do not occur in the future. In this case, this includes (but is not limited to):</p><ul><li>Investigate auto-scaling and other resiliency techniques for Cosmos DB and other dependencies.</li><li>Review and ensure proactive monitoring procedures include expected thresholds for Cosmos DB and dependent services in test, Pilot and Early phases of deployment.</li><li>Review procedures, and create additional automated rules to catch this class of misconfiguration in the code during testing phase.</li></ul><p><strong>Provide Feedback:</strong> Please help us improve the Azure customer communications experience by taking our survey: <a href="https://aka.ms/AzurePIRSurvey" class="wa-link-status">https://aka.ms/AzurePIRSurvey</a><br></p>
+                </div>
+            </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">10/7</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">RCA - Issues accessing Microsoft and Azure services (Tracking ID 8TY8-HT0)</h3>
+<p><strong>Summary of
+Impact:</strong> Between 18:20 UTC and 18:42 UTC on 07 Oct 2020, a subset of customers
+may have encountered increased latency, packet loss, failed connections and
+authentication failures across multiple Azure services. Retries may have
+succeeded during this time and users who had authenticated prior to the impact
+start time were less likely to experience authentication issues. </p><p>Network
+resources were restored at 18:42 UTC; Azure services began auto-mitigation.
+While other services had to undergo manual intervention to recover this could
+have led to varying times of recovery for Azure services. By 21:30 UTC it was
+confirmed that all Azure services had recovered. </p><p><strong>Root Cause:</strong>
+The incident was caused by a code defect in a version update of a component
+that controls network traffic routing between Azure regions. Because the main
+parameters of the new code were invoked only at production scale and scope
+levels, the pre-production validation process did not flag an issue. Following
+the deployment into production, the code defect prevented anomaly detection
+from occurring, which normally would catch an abnormal, sudden increase in the
+number of unhealthy devices and force a health validation of those devices
+before removing routes from the network. In this instance, due to the
+prevention of the anomaly detection process, the Wide Area Network Software
+Defined Network (WAN SDN) controller removed the corresponding routes to these
+devices from the network. This code defect was triggered 1 hour after rollout
+of the service update at 18:20 UTC and caused traffic to use sub-optimal
+routes, in-turn causing network congestion and packet loss. </p><p></p><p></p><p><strong>Mitigation:</strong>
+The WAN SDN controller automatically recovered after a transient issue with
+health signals improved. The controller validated full health of network
+devices and then added the routes back on the devices, mitigating the network
+issue by 18:42 UTC. Affected Azure services began to auto-mitigate shortly
+thereafter, including Azure AD which recovered by 18:45 UTC. To prevent
+recurrence, we rolled back the recent change to use the previous version of the
+traffic routing system. </p><p><strong>Next Steps:</strong>
+We apologize for the impact to affected customers. We are continuously taking
+steps to improve the Microsoft Azure Platform and our processes to help ensure
+such incidents do not occur in the future. In this case, this includes (but is
+not limited to) the following: </p><p>• Improving
+resiliency of feed sources of network state. Preventing bad data from
+propagating through the SDN controller pipeline through additional anomaly
+detection. </p><p>• Increase
+the length of time new versions of service run in pre-production before global
+deployment. </p><p>• Increase
+test coverage in the virtualized environment (Open Network Emulator) that
+emulates production network and improve the SDN controller resiliency to
+transients that occur naturally in the virtualized environment and to new
+injected faults.</p><p><strong>Provide
+Feedback:</strong> Please help us improve the Azure customer communications experience
+by taking our survey: <a href="https://aka.ms/AzurePIRSurvey" class="wa-link-status">https://aka.ms/AzurePIRSurvey</a></p>
+                </div>
+            </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">10/6</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">Azure Front Door - Mitigated (Tracking ID 8KND-JP8)</h3>
+<div style="font-family: &quot;Segoe UI&quot;, system-ui, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, sans-serif; font-size: 14px"><p></p></div><strong>Summary of Impact:</strong> Between 17:00 and 21:19 UTC on 06 Oct 2020, a subset of customers may have experienced traffic routing to unhealthy backends.<br><br><strong>Preliminary Root Cause:</strong> A configuration change was deployed, causing the incorrect routing of traffic to unhealthy backends.<br><br><strong>Mitigation:</strong> We reverted the recent change to a previous healthy configuration.<br><br><strong>Next Steps:</strong> We will continue to investigate to establish the full root cause and prevent future occurrences.<p style="margin-bottom: 0.75rem; color: #333333; font-family: &quot;Segoe UI&quot;, &quot;Helvetica Neue&quot;, Helvetica, Arial, sans-serif; font-size: 17px; background-color: #ffffff"></p><div style="font-family: &quot;Segoe UI&quot;, system-ui, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, sans-serif; font-size: 14px"></div>
+                </div>
+            </div>
+        <div class="row column">
+            <h2>September 2020</h2>
+        </div>
+            <div class="row">
+                <div class="column small-1">
+                    <span class="text-heading4">9/28</span>
+                </div>
+                <div class="column small-11">
+                    <h3 class="text-heading4">RCA - Authentication errors across multiple Microsoft services and Azure Active Directory integrated applications (Tracking ID SM79-F88)</h3>
+<p><strong>Summary of Impact:</strong> Between
+approximately 21:25 UTC on September 28, 2020 and 00:23 UTC on September 29,
+2020, customers may have encountered errors performing authentication
+operations for all Microsoft and third-party applications and services that
+depend on Azure Active Directory (Azure AD) for authentication. Applications
+using Azure AD B2C for authentication were also impacted.&nbsp;<br><br>Users who were not already authenticated to cloud services using Azure AD were
+more likely to experience issues and may have seen multiple authentication
+request failures corresponding to the average availability numbers shown below.
+These have been aggregated across different customers and workloads.</p><ul><li>Europe:
+81% success rate for the duration of the incident.</li><li>Americas: 17% success rate for the duration of the incident, improving to 37% just before mitigation.</li><li>Asia: 72% success rate in the first 120 minutes of the incident. As business-hours peak traffic started, availability dropped to 32% at its lowest.</li><li>Australia:
+37% success rate for the duration of the incident.</li></ul><p>Service was restored to normal operational availability for
+the majority of customers by 00:23 UTC on September 29, 2020, however, we
+observed infrequent authentication request failures which may have impacted
+customers until 02:25 UTC.<br><br>Users who had authenticated prior to the impact start time were less likely to
+experience issues depending on the applications or services they were
+accessing.&nbsp;<br><br>Resilience measures in place protected Managed Identities services for Virtual
+Machines, Virtual Machine Scale Sets, and Azure Kubernetes Services with an
+average availability of 99.8% throughout the duration of the incident.&nbsp;</p><p><strong>Root Cause: </strong>On September 28 at 21:25 UTC, a service
+update targeting an internal validation test ring was deployed, causing a crash
+upon startup in the Azure AD backend services. A latent code defect in the
+Azure AD backend service Safe Deployment Process (SDP) system caused this to
+deploy directly into our production environment, bypassing our normal
+validation process.&nbsp;</p><p>Azure AD is designed to be a geo-distributed service
+deployed in an active-active configuration with multiple partitions across
+multiple data centers around the world, built with isolation boundaries.
+Normally, changes initially target a validation ring that contains no customer
+data, followed by an inner ring that contains Microsoft only users, and lastly our
+production environment. These changes are deployed in phases across five rings
+over several days.</p><p>In this case, the SDP system failed to correctly target the
+validation test ring due to a latent defect that impacted the system’s ability
+to interpret deployment metadata. Consequently, all rings were targeted
+concurrently. The incorrect deployment caused service availability to degrade.</p><p>Within minutes of impact, we took steps to revert the change
+using automated rollback systems which would normally have limited the duration
+and severity of impact. However, the latent defect in our SDP system had
+corrupted the deployment metadata, and we had to resort to manual rollback
+processes. This significantly extended the time to mitigate the issue.</p><p><strong>Mitigation:</strong> Our monitoring detected the service degradation within minutes of initial impact, and we engaged immediately to initiate troubleshooting. The following mitigation activities were undertaken:</p><ul><li>The
+impact started at 21:25 UTC, and within 5 minutes our monitoring detected an
+unhealthy condition and engineering was immediately engaged.</li><li>Over
+the next 30 minutes, in concurrency with troubleshooting the issue, a series of
+steps were undertaken to attempt to minimize customer impact and expedite
+mitigation. This included proactively scaling out some of the Azure AD services
+to handle anticipated load once a mitigation would have been applied and
+failing over certain workloads to a backup Azure AD Authentication system.</li><li>At
+22:02 UTC, we established the root cause, began remediation, and initiated our
+automated rollback mechanisms.</li><li>Automated
+rollback failed due to the corruption of the SDP metadata. At 22:47 UTC we
+initiated the process to manually update the service configuration which
+bypasses the SDP system, and the entire operation completed by 23:59 UTC.</li><li>By
+00:23 UTC enough backend service instances returned to a healthy state to reach
+normal service operational parameters.</li><li>All
+service instances with residual impact were recovered by 02:25 UTC.</li></ul><p><strong>Next Steps:</strong> We sincerely apologize for the impact to affected customers. We are continuously taking steps to improve the Microsoft Azure Platform and our processes to help ensure such incidents do not occur in the future. In this case, this includes (but is not limited to) the following:</p><p><span style="font-family: Calibri, sans-serif; font-size: 11pt"></span>We have already completed<span style="font-family: Calibri, sans-serif"><span style="font-size: 14.6667px"></span></span></p><ul><li>Fixed
+the latent code defect in the Azure AD backend SDP system.</li><li>Fixed
+the existing rollback system to allow restoring the last known-good metadata to
+protect against corruption.</li><li>Expand
+the scope and frequency of rollback operation drills.</li></ul><p>The remaining steps include</p><ul><li>Apply
+additional protections to the Azure AD service backend SDP system to prevent
+the class of issues identified here.</li><li>Expedite
+the rollout of Azure AD backup authentication system to all key services as a
+top priority to significantly reduce the impact of a similar type of issue in
+the future.</li><li>Onboard
+Azure AD scenarios to the automated communications pipeline which posts initial
+communication to affected customers within 15 minutes of impact.</li></ul><p><strong>Provide Feedback:</strong> Please help us improve the Azure customer communications experience by taking our survey: <a href="https://aka.ms/AzurePIRSurvey" class="wa-link-status">https://aka.ms/AzurePIRSurvey</a></p>
+                </div>
+            </div>
+            
