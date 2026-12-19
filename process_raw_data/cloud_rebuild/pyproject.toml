@@ -1,0 +1,18 @@
+[project]
+name = "cloud-rebuild"
+version = "0.1.0"
+description = "Rebuild of the CUA public-cloud (AWS, Azure, GCP) failure traces from raw status-page snapshots"
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "beautifulsoup4>=4.12",
+    "lxml>=5",
+    "python-dateutil>=2.9",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
