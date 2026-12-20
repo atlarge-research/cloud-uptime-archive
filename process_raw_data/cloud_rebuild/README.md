@@ -38,15 +38,20 @@ scripts/node4.sh pytest -q
 Full run (about 20 min on node4):
 
 ```sh
-scripts/node4.sh python -m cloud_rebuild inventory aws_status_feed aws_health_dashboard \
+scripts/node4.sh python -m cloud_rebuild inventory aws_status_feed aws_health_dashboard aws_events \
   gcp_status_feed azure_status_history azure_pir_history azure_dashboard azure_incidents checks outputs
 ```
 
 ## Sources and output files
 
 Each source writes `output/<source>.parquet` and `output/<source>.notes.md` (rules, coverage,
-limitations). The release combines them per provider: AWS feed + Health Dashboard -> `aws_incidents`; Azure
-history snapshots + history pulls + dashboard -> `azure_incidents` (stage `azure_incidents`). All
+limitations). The release combines them per provider, one row per event: AWS feed + Health Dashboard ->
+`aws_events` (stage `aws_events`) -> `aws_incidents`; GCP posts -> `gcp_events` (written by the
+`gcp_status_feed` stage) -> `gcp_incidents`; Azure history snapshots + history pulls + dashboard ->
+`azure_incidents` (stage `azure_incidents`). Impact rows keep the original post in `source_id`, which
+is an `incident_id` in the per-source file (`aws_status_feed`, `aws_health_dashboard`,
+`gcp_status_feed`, `azure_status_history`, `azure_pir_history`, `azure_dashboard`,
+`azure_dashboard_cells`). All
 incident files share one schema, all impacts files another (`schema.py`).
 
 | `source` | Provider | Input | Notes |

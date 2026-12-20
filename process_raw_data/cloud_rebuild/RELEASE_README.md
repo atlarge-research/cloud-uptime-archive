@@ -26,20 +26,26 @@ Each provider decides what it posts publicly and how it labels severity, and bot
   impact, and the labels are not equivalent across providers (AWS labels most incidents
   informational, including real outages).
 - Raw counts per provider or per year mostly reflect posting policy, not reliability.
-- The most comparable subset is the most severe events: those with a published post-incident
-  review (`review_url` not empty). Even there the thresholds differ a lot: AWS published about one
-  post-event summary a year, Google 15-60 incident reports a year (`mini_review` marks the short
-  ones), Azure 13-50 RCAs/PIRs a year. Compare such events by what happened (duration, regions,
-  services), not by how many there are.
+- Events with a published post-incident review (`has_review`) are the best documented ones and the
+  closest to a comparable set of major incidents, but they are not an equal threshold: AWS
+  published a post-event summary for 8 events in 2017-2025, Google writes incident reports (including
+  short "mini" reports, `mini_review`) for many more, and Azure wrote RCAs for many smaller incidents
+  until about 2020. Compare such events by what happened (duration, regions, services), not by how
+  many there are.
+- Grouping posts into events is rule-based: AWS posts are joined when they share a post-event
+  summary link or a region with overlapping windows and starts within 30 minutes (`grouped_by:`
+  flags say why); GCP posts when Google links them or they are identical duplicates; Azure posts and
+  dashboard outages by tracking ID, or by time, region and wording when exactly one post fits.
 
 ## Incident columns
 
 | Column | Meaning |
 |---|---|
 | `provider`, `source` | `aws` / `azure` / `gcp`, and which input the row came from |
-| `incident_id` | Stable key (AWS: `service|post time`, GCP: incident id, Azure posts: `azure:<tracking id>`) |
+| `incident_id` | Stable key (AWS: `aws-event:<first post>` for the old dashboard, the Health Dashboard key after; GCP: the parent incident id; Azure posts: `azure:<tracking id>`) |
 | `service_id`, `service_name`, `title`, `description` | As published by the provider (final version seen) |
-| `review_url` | Link to the provider's post-incident review (AWS post-event summary, Google incident report, Azure RCA/PIR); empty if none was found |
+| `has_review` | A post-incident review of the event was published (AWS post-event summary, Google incident report, Azure RCA/PIR). For Google and Azure the review text is in `description` |
+| `review_url` | Event-specific link to that review, empty if none is known. Azure's live history keeps about five years, so older Azure links may no longer resolve |
 | `severity` | `informational`, `degraded` or `outage`, mapped from the provider's own status level (`severity_raw`). It is the provider's label, not an assessment of impact: providers sometimes label real outages as informational or degraded. Empty when the provider gives none (Azure posts without a matched dashboard outage) |
 | `start_time`, `end_time` | Impact window in UTC (see "Times") |
 | `start_precision_min`, `end_precision_min` | Resolution of the time as recorded, in minutes: 1 when stated to the minute; for Azure dashboard rows the spacing of the polls that saw the status marker change (usually 60 or about 180). This is resolution, not accuracy: a stated time can still differ from the real impact, and the dashboard marker can appear well after impact began. Empty when the time is a fallback (e.g. the last update, because no end was stated) |
@@ -56,7 +62,7 @@ Each provider decides what it posts publicly and how it labels severity, and bot
 | Column | Meaning |
 |---|---|
 | `incident_id` | Key into the incidents file |
-| `source_id` | The original post or record the row comes from (e.g. one AWS per-service post, or one Azure dashboard cell) |
+| `source_id` | The original post or record the row comes from (e.g. one AWS per-service post, or one Azure dashboard cell). The per-source files in `process_raw_data/cloud_rebuild/output/` have one row per such post |
 | `service` | Service affected. For GCP this can list several products (`;`-joined), because Google does not say which product was affected in which location |
 | `region`, `metro`, `subdivision`, `country` | Region code and its location from the provider's documentation. `metro` is as specific as the provider states (a city, or only a state); use `subdivision` (ISO 3166-2, e.g. `US-VA`) to match co-located regions across providers. Empty when not documented |
 | `start_time`, `end_time`, precision, `severity` | The values of the original post (`source_id`): for AWS each per-service post's own window and level; for Azure dashboard rows each service's own polling interval and level. So an impact row can differ from its event |

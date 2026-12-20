@@ -497,19 +497,36 @@ def window_in_text(text: str):
     return None
 
 
-def text_window(rec: dict):
-    """Incident-level window: labelled Incident Start/End pairs from the newest update that has
-    them; otherwise a summary sentence from the newest update that has one."""
+def text_windows(rec: dict) -> tuple[list[tuple], str]:
+    """The incident-level windows: labelled Incident Start/End pairs from the newest update that
+    has them, otherwise summary sentences from the newest update that has them ([], '' if none)."""
     texts = [plain_text(u.get("text", "")) for u in reversed(updates_of(rec))]
     for t in texts:
         ws = _labelled_windows(t)
         if ws:
-            return _envelope(ws, "incident_start_end")
+            return ws, "incident_start_end"
     for t in texts:
         ws = _summary_windows(t)
         if ws:
-            return _envelope(ws, "summary_sentence")
-    return None
+            return ws, "summary_sentence"
+    return [], ""
+
+
+def text_window(rec: dict):
+    """(start, end, form, raw) envelope of text_windows(rec), else None."""
+    ws, form = text_windows(rec)
+    return _envelope(ws, form) if ws else None
+
+
+def largest_gap(intervals: list[tuple]) -> pd.Timedelta:
+    """Largest gap between the merged (start, end) intervals (end NaT = start); 0 if none."""
+    iv = sorted((s, e if pd.notna(e) else s) for s, e in intervals if pd.notna(s))
+    gap, cur_end = pd.Timedelta(0), None
+    for s, e in iv:
+        if cur_end is not None and s > cur_end:
+            gap = max(gap, s - cur_end)
+        cur_end = e if cur_end is None else max(cur_end, e)
+    return gap
 
 
 # --- Posts merged by GCP into another incident ------------------------------------------
@@ -568,6 +585,11 @@ def linked_incidents(rec: dict) -> list[str]:
 _HEADING = r"^[\W_]*(?:#+\s*)?(?:\*\*)?\s*{}(?:\s*\([^)\n]*\)|\s+while\s+[^\n]{{0,60}})?\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*$"
 REVIEW_FULL_RE = re.compile(_HEADING.format(r"(?:incident\s+report|issue\s+summary)") +
                             r"|^\W*following\s+is\s+the\s+incident\s+report\b", re.I | re.M)
+# Old-format reports without a title heading (bigquery/18022): at least 2 of these section
+# headings, each on its own line, in one update (old-format records only: new-format mini
+# reports use the same section names).
+REPORT_SECTIONS = ["summary", "detailed description of impact", "root cause", "remediation and prevention"]
+_SECTION_RES = [re.compile(_HEADING.format(re.escape(h).replace(r"\ ", r"\s+")), re.I | re.M) for h in REPORT_SECTIONS]
 REVIEW_MINI_RE = re.compile(_HEADING.format(r"mini[\s-]+(?:incident\s+report|ir)") +
                             r"|this is a preliminary incident report", re.I | re.M)
 _REVIEW_LINK_BEFORE = re.compile(r"(?:mini\s+)?incident\s+report|mini\s+ir\b", re.I)
@@ -579,27 +601,54 @@ def review_kind(rec: dict) -> str:
     kinds = set()
     for u in updates_of(rec):
         t = plain_text(u.get("text", ""))
-        if REVIEW_FULL_RE.search(t):
+        mini = bool(REVIEW_MINI_RE.search(t))
+        sections = not rec.get("id") and not mini and sum(bool(r.search(t)) for r in _SECTION_RES) >= 2
+        if REVIEW_FULL_RE.search(t) or sections:
             kinds.add("full")
-        if REVIEW_MINI_RE.search(t):
+        if mini:
             kinds.add("mini")
     return "full" if "full" in kinds else ("mini" if kinds else "")
 
 
+# Explicit link to an official Google Workspace (G Suite) status-dashboard report:
+# 'A (mini|full|detailed) incident report has been posted on the Google Workspace Status Dashboard [1]
+#  [1] https://www.google.com/appsstatus/...'. Legacy G Suite links that no longer resolve are
+# mapped to the migrated report, checked by hand (see the notes).
+_WORKSPACE_PHRASE = re.compile(r"(?P<kind>mini|full|detailed)?\s*incident\s+report\s+has\s+been\s+posted\s+on\s+the\s+"
+                               r"(?:google\s+workspace|g\s+suite)\s+status\s+dashboard", re.I)
+_WORKSPACE_URL = re.compile(r"https://www\.google\.com/appsstatus[^\s)\]]*")
+WORKSPACE_LEGACY = {
+    # Aug 19-20 2020 multi-product incident (zall/20008, bigquery/20006): legacy iid link ->
+    # the migrated 'Google Cloud Issue Summary, Multiple Products - 2020-08-19' PDF.
+    "https://www.google.com/appsstatus#hl=en&v=issue&sid=1&iid=a45de3b26d6c5872f4cfe8e3424d7a82":
+        "https://www.google.com/appsstatus/ir/bd9m3vkqwpvkk4j.pdf",
+}
+
+
 def review_link(rec: dict) -> tuple[str, str] | None:
-    """(incident key, 'full'|'mini') when an update says the (mini) incident report for this
-    incident is posted on another status-page incident ('For a full Incident Report, please
-    refer to <url>', 'The Mini Incident Report is available on the <url>')."""
+    """(review URL, 'full'|'mini') when an update says the incident report is posted elsewhere:
+    another status-page incident ('For a full Incident Report, please refer to <url>', 'The Mini
+    Incident Report is available on the <url>') or the Google Workspace status dashboard. A full
+    report wins over a mini one."""
     found = None
+
+    def take(url, kind):
+        nonlocal found
+        if found is None or (kind == "full" and found[1] == "mini"):
+            found = (url, kind)
+
     for u in updates_of(rec):
         t = plain_text(u.get("text", ""))
         for m in LINK_RE.finditer(t):
             start = max(t.rfind(". ", 0, m.start()), t.rfind("\n\n", 0, m.start()), t.rfind(".\n", 0, m.start())) + 1
             before = re.sub(r"\s+", " ", t[start:m.start()])
             if _REVIEW_LINK_BEFORE.search(before) and not _REVIEW_LINK_FUTURE.search(before):
-                kind = "mini" if re.search(r"mini|preliminary", before, re.I) else "full"
-                if found is None or (kind == "full" and found[1] == "mini"):
-                    found = (m.group(1), kind)
+                take(status_url(m.group(1)), "mini" if re.search(r"mini|preliminary", before, re.I) else "full")
+        for m in _WORKSPACE_PHRASE.finditer(t):
+            um = _WORKSPACE_URL.search(t, m.end(), m.end() + 300)
+            if um:
+                url = WORKSPACE_LEGACY.get(um.group(0), um.group(0))
+                take(url, "mini" if (m["kind"] or "").lower() == "mini" else "full")
     return found
 
 

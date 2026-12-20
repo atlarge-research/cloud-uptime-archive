@@ -20,6 +20,7 @@ import pandas as pd
 
 from .. import config, inventory, schema
 from . import gcp_common as gc
+from . import gcp_events
 
 SOURCE = "gcp_status_feed"
 FILE = "json-feed.html"
@@ -39,9 +40,8 @@ SEVERITY = {"low": "informational", "medium": "degraded", "high": "outage"}
 DUP_TITLE_SIMILARITY = 0.9
 DUP_START_WINDOW = pd.Timedelta(hours=24)
 DUP_TOUCH = pd.Timedelta(hours=1)
-# possible_duplicate_of pairs that are joined into one event ("strong" duplicates).
-DUP_STRONG_SIMILARITY = 0.95
-DUP_STRONG_START = pd.Timedelta(hours=3)
+# Gaps between impact windows longer than this are flagged (disjoint_impact_windows).
+EVENT_GAP = pd.Timedelta(hours=1)
 
 
 def _scan(sha: str) -> list[tuple]:
@@ -200,11 +200,15 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
     review = gc.review_kind(rec)
     review_url = gc.status_url(rec.get("id") or key) if review else ""
     if not review and (rl := gc.review_link(rec)):
-        review = rl[1]
-        review_url = gc.status_url(rl[0])
+        review_url, review = rl
         flags.append("review_elsewhere")
     if review == "mini":
         flags.append("mini_review")
+
+    # Several disjoint impact windows stated in the report (e.g. 'Impact Window #1/#2/#3').
+    windows, _ = gc.text_windows(rec)
+    if gc.largest_gap([(w[0], w[1]) for w in windows]) > EVENT_GAP:
+        flags.append("disjoint_impact_windows")
 
     service_name = (rec.get("service_name") or "").strip()
     products = [p.get("title", "").strip() for p in rec.get("affected_products") or []]
@@ -219,6 +223,7 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "service_name": service_name,
         "title": title,
         "description": desc,
+        "has_review": bool(review),
         "review_url": review_url,
         "severity_raw": str(rec.get("severity") or ""),
         "severity": SEVERITY.get(str(rec.get("severity") or "").lower(), ""),
@@ -249,8 +254,11 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
     }
 
 
-def build(vers: pd.DataFrame, scans: list[list[tuple]], records: dict, link: dict, pull_locs: dict) -> pd.DataFrame:
-    """Merge per-version observations; ``records[key]`` is the record from its latest version."""
+def build(vers: pd.DataFrame, scans: list[list[tuple]], records: dict, link: dict, pull_locs: dict):
+    """Merge per-version observations; ``records[key]`` is the record from its latest version.
+
+    Returns (posts, relations): one row per post (pre-conform, with helper columns) and the
+    structured relations between posts (see post_relations)."""
     obs: dict[str, dict] = {}
     for i, sc in enumerate(scans):
         v = vers.iloc[i]
@@ -264,28 +272,9 @@ def build(vers: pd.DataFrame, scans: list[list[tuple]], records: dict, link: dic
     alias = {old: new for new, old in link.items()}
     last_snapshot = vers["last_seen"].max()
     rows = [build_row(k, records[k], obs[k], pull_locs, alias.get(k), last_snapshot) for k in obs]
-    return flag_relations(drop_merged(pd.DataFrame(rows), link), link)
-
-
-def drop_merged(df: pd.DataFrame, link: dict) -> pd.DataFrame:
-    """Posts that GCP merged into another incident ('This incident is being merged with an
-    existing incident ... <url>') are not separate incidents: drop them when the target is in
-    the output and add 'merged_from:<child>' to the target's flags. Target times/text are not
-    changed. A child whose target is missing is kept and flagged merged_target_missing."""
-    df = df.copy()
-    target = df["_merged_into"].map(lambda t: link.get(t, t) if isinstance(t, str) else None)
-    ids = set(df["incident_id"])
-    drop = target.notna() & target.isin(ids) & (target != df["incident_id"])
-    missing = target.notna() & ~drop
-    df.loc[missing, "time_flags"] = df.loc[missing, "time_flags"].map(lambda f: ";".join(filter(None, [f, "merged_target_missing"])))
-    for child, tgt in zip(df.loc[drop, "incident_id"], target[drop]):
-        i = df.index[df["incident_id"] == tgt][0]
-        df.at[i, "time_flags"] = ";".join(filter(None, [df.at[i, "time_flags"], f"merged_from:{child}"]))
-    merged = df.loc[drop, ["incident_id", "start_time", "service_name"]].assign(target=target[drop])
-    print(f"merged posts dropped: {len(merged)}; target missing: {int(missing.sum())}")
-    for r in merged.itertuples():
-        print(f"  {r.incident_id} ({r.start_time:%Y-%m-%d}, {r.service_name}) -> {r.target}")
-    return df[~drop].reset_index(drop=True)
+    df = pd.DataFrame(rows)
+    rel = post_relations(df, link)
+    return apply_relation_flags(df, rel), rel
 
 
 def latest_versions(vers: pd.DataFrame, scans, link) -> dict[int, set]:
@@ -315,10 +304,10 @@ def build_from_docs(docs: list[tuple], pull_locs: dict | None = None, impacts: b
         for r in docs[i][2]:
             if (k := gc.incident_key(r)) in keys:
                 records[link.get(k, k)] = r
-    df = build(vers, scans, records, link, pull_locs or {})
+    df, rel = build(vers, scans, records, link, pull_locs or {})
     inc = schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
     if impacts == "events":
-        ev, ev_imp = build_events(df, build_impacts(df), link)
+        ev, ev_imp = gcp_events.build_events(df, build_impacts(df), rel)
         return (schema.conform(ev).sort_values(["start_time", "incident_id"]).reset_index(drop=True),
                 schema.conform(ev_imp, schema.IMPACT_COLUMNS))
     return (inc, build_impacts(df)) if impacts else inc
@@ -349,170 +338,74 @@ def build_impacts(df: pd.DataFrame) -> pd.DataFrame:
     return imp.drop_duplicates(["incident_id", "source_id", "service", "region", "start_time"]).reset_index(drop=True)
 
 
-SEV_ORDER = {"": 0, "informational": 1, "degraded": 2, "outage": 3}
+RELATION_COLUMNS = ["source", "target", "type", "detail"]
 
 
-def event_groups(df: pd.DataFrame, link: dict) -> tuple[dict, dict]:
-    """Group posts into events: (post id -> event id, event id -> member ids).
+def post_relations(df: pd.DataFrame, link: dict) -> pd.DataFrame:
+    """Structured relations between posts (source -> target), one row per pair and type:
 
-    Edges: explicit same-event links (gc.redirect_links: 'linked to a single Google incident ...
-    please visit <url>', 'For regular status updates, please follow <url>', 'Incident Report ...
-    <url>', ...) and strong duplicates: possible_duplicate_of pairs whose titles have similarity
-    >= DUP_STRONG_SIMILARITY with starts <= DUP_STRONG_START apart, or identical start and end.
-    Connected posts form one event. The primary post (the event row) is the one most others
-    point to; ties: earliest start, then incident_id.
+    - merged_into: GCP's template 'This incident is being merged with an existing/another
+      incident ... <url>' (detail 'target_missing' if the target is not in the output).
+    - same_event_link: the source names the target in a same-event phrasing
+      (gc.redirect_links, e.g. 'linked to a single Google incident ... please visit <url>').
+    - mention: any status-page link to another post of the output (gc.linked_incidents).
+    - possible_duplicate: the later of two posts that share a product, have title similarity
+      > DUP_TITLE_SIMILARITY, start within DUP_START_WINDOW and overlap or touch (gap <=
+      DUP_TOUCH; a missing end counts as the start). detail = 'identical_window' when start and
+      end are identical, else 'title_only'.
+    Targets are mapped through the era link (old key <-> new id).
     """
-    ids = list(df["incident_id"])
-    idset = set(ids)
-    parent = {i: i for i in ids}
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    indeg = defaultdict(int)
-    edges = []
-    for key, reds in zip(df["incident_id"], df["_redirects"]):
-        for t in reds or []:
-            t = link.get(t, t)
-            if t in idset and t != key:
-                edges.append((key, t, "link"))
-    by_id = df.set_index("incident_id")
-    for key, flags in zip(df["incident_id"], df["time_flags"]):
-        for f in flags.split(";"):
-            if not f.startswith("possible_duplicate_of:"):
-                continue
-            o = f.split(":", 1)[1]
-            a, b = by_id.loc[key], by_id.loc[o]
-            sim = SequenceMatcher(None, a.title.lower().strip(), b.title.lower().strip()).ratio()
-            same_times = a.start_time == b.start_time and (a.end_time == b.end_time or (pd.isna(a.end_time) and pd.isna(b.end_time)))
-            if (sim >= DUP_STRONG_SIMILARITY and abs(a.start_time - b.start_time) <= DUP_STRONG_START) or same_times:
-                edges.append((key, o, "duplicate"))
-    for a, b, _ in edges:
-        indeg[b] += 1
-        parent[find(a)] = find(b)
-    comps = defaultdict(list)
-    for i in ids:
-        comps[find(i)].append(i)
-    start = dict(zip(df["incident_id"], df["start_time"]))
-    event_of, members = {}, {}
-    for comp in comps.values():
-        prim = min(comp, key=lambda i: (-indeg[i], start[i], i))
-        members[prim] = sorted(comp, key=lambda i: (start[i], i))
-        for i in comp:
-            event_of[i] = prim
-    kinds = defaultdict(int)
-    for _, _, k in edges:
-        kinds[k] += 1
-    print(f"event edges: {dict(kinds)}; posts {len(ids)} -> events {len(members)}")
-    return event_of, members
-
-
-def build_events(df: pd.DataFrame, imp: pd.DataFrame, link: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """One row per event (the primary post, widened to its members) + member impacts."""
-    event_of, members = event_groups(df, link)
-    by_id = df.set_index("incident_id", drop=False)
-    rows = []
-    for prim, mem in members.items():
-        p = by_id.loc[prim].to_dict()
-        if len(mem) > 1:
-            g = by_id.loc[mem]
-            p["start_time"] = g["start_time"].min()
-            p["end_time"] = g["end_time"].max() if g["end_time"].notna().all() else (
-                g["end_time"].max() if pd.notna(p["end_time"]) else pd.NaT)
-            for c, f in (("first_notification", "min"), ("first_seen", "min"),
-                         ("last_notification", "max"), ("last_seen", "max")):
-                p[c] = getattr(g[c], f)()
-            regions = sorted({x for r in g["regions"] for x in r.split(";") if x})
-            p["regions"] = ";".join(regions)
-            if not by_id.loc[prim, "regions"] and regions:
-                p["location_source"] = next(ls for ls, r in zip(g["location_source"], g["regions"]) if r)
-            raws = [x for x in dict.fromkeys(g["location_raw"]) if x]
-            p["location_raw"] = " | ".join(raws)
-            if (g["scope"] == "global").any():
-                p["scope"] = "global"
-            elif len(regions) > 1 or (g["scope"] == "multi_region").any():
-                p["scope"] = "multi_region"
-            elif len(regions) == 1:
-                p["scope"] = "regional"
-            prods = list(dict.fromkeys(x.strip() for n in g["service_name"] for x in n.split(";") if x.strip()))
-            p["service_name"] = "; ".join(prods)
-            p["service_id"] = ";".join(dict.fromkeys(x for x in g["service_id"] if x))
-            top = g.loc[g["severity"].map(SEV_ORDER).idxmax()]
-            p["severity"], p["severity_raw"] = top["severity"], top["severity_raw"]
-            # review: a full report if any member has one (primary first), else a mini report
-            cand = [(m, by_id.loc[m, "review_url"], "mini_review" in by_id.loc[m, "time_flags"].split(";"))
-                    for m in [prim] + [x for x in mem if x != prim] if by_id.loc[m, "review_url"]]
-            best = next((c for c in cand if not c[2]), cand[0] if cand else None)
-            p["review_url"] = best[1] if best else ""
-            fl = [f for f in str(p["time_flags"]).split(";") if f and f not in ("mini_review", "review_elsewhere")]
-            if best and best[2]:
-                fl.append("mini_review")
-            if best and best[0] != prim:
-                fl.append("review_on_member")
-            p["time_flags"] = ";".join(fl)
-            for c in ("start_precision_min", "end_precision_min"):
-                vals = g[c].dropna()
-                p[c] = vals.max() if len(vals) == len(g) else pd.NA
-        flags = [f for f in str(p["time_flags"]).split(";") if f]
-        p["time_flags"] = ";".join(flags + [f"posts:{len(mem)}"])
-        rows.append(p)
-    ev = pd.DataFrame(rows)
-    ev_imp = imp.copy()
-    ev_imp["incident_id"] = ev_imp["source_id"].map(event_of)
-    return ev, ev_imp
-
-
-def _add_flag(df: pd.DataFrame, i, flag: str) -> None:
-    f = df.at[i, "time_flags"]
-    if flag not in f.split(";"):
-        df.at[i, "time_flags"] = ";".join(filter(None, [f, flag]))
-
-
-def flag_relations(df: pd.DataFrame, link: dict) -> pd.DataFrame:
-    """Rows are kept; relations are added as flags.
-
-    - linked_to:<id>: the text names another incident of this output by its status-page URL.
-    - possible_duplicate_of:<id>: on the later of two rows that share a product (service_name
-      split on '; '), have title similarity (difflib ratio, lower case) > DUP_TITLE_SIMILARITY,
-      start within DUP_START_WINDOW, and overlap or touch (next start <= previous end +
-      DUP_TOUCH; a missing end counts as the start).
-    """
-    df = df.copy()
     ids = set(df["incident_id"])
-    n_link = n_missing = 0
-    for i, (key, links) in enumerate(zip(df["incident_id"], df["_links"])):
-        for t in links or []:
-            t = link.get(t, t)
-            if t == key:
-                continue
-            if t in ids:
-                _add_flag(df, df.index[i], f"linked_to:{t}")
-                n_link += 1
-            else:
-                n_missing += 1
-    pairs = []
+    rows = []
+    for key, merged, reds, links in zip(df["incident_id"], df["_merged_into"], df["_redirects"], df["_links"]):
+        if isinstance(merged, str):
+            t = link.get(merged, merged)
+            if t != key:
+                rows.append((key, t, "merged_into", "" if t in ids else "target_missing"))
+        for kind, targets in (("same_event_link", reds), ("mention", links)):
+            for t in targets or []:
+                t = link.get(t, t)
+                if t in ids and t != key:
+                    rows.append((key, t, kind, ""))
     d = df[df["start_time"].notna()].assign(
-        tnorm=df["title"].str.lower().str.strip(), endx=pd.to_datetime(df["end_time"], utc=True).fillna(pd.to_datetime(df["start_time"], utc=True)),
+        tnorm=df["title"].str.lower().str.strip(),
+        endx=pd.to_datetime(df["end_time"], utc=True).fillna(pd.to_datetime(df["start_time"], utc=True)),
         prods=df["service_name"].map(lambda n: frozenset(p.strip() for p in n.split(";") if p.strip())),
     ).sort_values(["start_time", "incident_id"])
-    rows = list(d.itertuples())
-    for a_i, a in enumerate(rows):
-        for b in rows[a_i + 1:]:
+    recs = list(d.itertuples())
+    for a_i, a in enumerate(recs):
+        for b in recs[a_i + 1:]:
             if b.start_time - a.start_time > DUP_START_WINDOW:
                 break
-            if not (a.prods & b.prods):  # no product in common
-                continue
-            if b.start_time - a.endx > DUP_TOUCH:  # neither overlapping nor touching
+            if not (a.prods & b.prods) or b.start_time - a.endx > DUP_TOUCH:
                 continue
             if SequenceMatcher(None, a.tnorm, b.tnorm).ratio() > DUP_TITLE_SIMILARITY:
-                pairs.append((b.Index, a.incident_id))
-    for i, other in pairs:
-        _add_flag(df, i, f"possible_duplicate_of:{other}")
-    print(f"linked_to flags: {n_link} (links to incidents not in the output: {n_missing}); "
-          f"possible_duplicate_of flags: {len(pairs)}")
+                same = a.start_time == b.start_time and (
+                    a.end_time == b.end_time or (pd.isna(a.end_time) and pd.isna(b.end_time)))
+                rows.append((b.incident_id, a.incident_id, "possible_duplicate",
+                             "identical_window" if same else "title_only"))
+    rel = pd.DataFrame(rows, columns=RELATION_COLUMNS).drop_duplicates().reset_index(drop=True)
+    print("relations: " + str(rel.groupby(["type", "detail"]).size().to_dict()))
+    return rel
+
+
+def apply_relation_flags(df: pd.DataFrame, rel: pd.DataFrame) -> pd.DataFrame:
+    """Human-facing flags derived from the relations (all posts are kept):
+    merged_into:<t> / merged_from:<c> / merged_target_missing, linked_to:<t> (any mention),
+    possible_duplicate_of:<t>."""
+    extra = defaultdict(list)
+    for r in rel.itertuples():
+        if r.type == "merged_into":
+            extra[r.source].append("merged_target_missing" if r.detail == "target_missing" else f"merged_into:{r.target}")
+            if r.detail != "target_missing":
+                extra[r.target].append(f"merged_from:{r.source}")
+        elif r.type == "mention":
+            extra[r.source].append(f"linked_to:{r.target}")
+        elif r.type == "possible_duplicate":
+            extra[r.source].append(f"possible_duplicate_of:{r.target}")
+    df = df.copy()
+    df["time_flags"] = [";".join(dict.fromkeys([f for f in fl.split(";") if f] + extra.get(k, [])))
+                        for k, fl in zip(df["incident_id"], df["time_flags"])]
     return df
 
 
@@ -574,10 +467,10 @@ def summarize_impacts(df: pd.DataFrame, imp: pd.DataFrame) -> None:
 
 def summarize_events(df: pd.DataFrame, ev: pd.DataFrame) -> None:
     y, ey = df["start_time"].dt.year, ev["start_time"].dt.year
-    rv = ev["review_url"] != ""
+    rv = ev["has_review"].astype(bool)
     t = pd.DataFrame({"posts": y.value_counts(), "events": ey.value_counts(),
                       "multi_post_events": (ev["time_flags"].str.extract(r"posts:(\d+)")[0].astype(int) > 1).groupby(ey).sum(),
-                      "posts_with_review": (df["review_url"] != "").groupby(y).sum(),
+                      "posts_with_review": df["has_review"].astype(bool).groupby(y).sum(),
                       "events_with_review": rv.groupby(ey).sum(),
                       "events_mini_only": (rv & ev["time_flags"].str.contains("mini_review")).groupby(ey).sum()}
                      ).fillna(0).astype(int).sort_index()
@@ -586,6 +479,11 @@ def summarize_events(df: pd.DataFrame, ev: pd.DataFrame) -> None:
     print("posts per event: " + str(n.value_counts().sort_index().to_dict()))
     for r in ev[n > 1].assign(n=n[n > 1]).sort_values("n", ascending=False).head(12).itertuples():
         print(f"  {r.incident_id} posts={r.n} {r.start_time:%Y-%m-%d %H:%M} {r.title[:70]}")
+    fl = ev["time_flags"].str.split(";").explode()
+    print("event flags: " + str(fl[fl.str.match(r"^(member_without_end|disjoint_impact_windows|no_end|"
+                                                r"review_on_member|mini_review)$")].value_counts().to_dict()))
+    gaps = ev["time_flags"].str.extract(r"event_gap_hours:(\d+)")[0].dropna().astype(int)
+    print("event_gap_hours: " + str(gaps.describe().to_dict()))
 
 
 def run() -> pd.DataFrame:
@@ -601,7 +499,7 @@ def run() -> pd.DataFrame:
             for key, rec in f.result().items():
                 records[link.get(key, key)] = rec
     print(f"pass 2: {len(records)} incidents from {len(need)} versions", flush=True)
-    df = build(vers, scans, records, link, load_pull_locations())
+    df, rel = build(vers, scans, records, link, load_pull_locations())
     text_window_stats(df)
     imp = build_impacts(df)
     pre = df
@@ -616,7 +514,7 @@ def run() -> pd.DataFrame:
     imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summarize(df)
     summarize_impacts(df, imp)
-    ev, ev_imp = build_events(pre, imp, link)
+    ev, ev_imp = gcp_events.build_events(pre, imp, rel)
     ev = schema.conform(ev).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
     assert (p := schema.validate(ev)) == [], p
     ev_imp = schema.conform(ev_imp, schema.IMPACT_COLUMNS).sort_values(

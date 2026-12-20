@@ -169,8 +169,9 @@ removed_from_feed 2, informational_post 1, has_follow_up_post 1, recurrence_enve
 
 ## Phase 3: review_url and source_id
 - `review_url` = https://aws.amazon.com/message/<id>/ when any version of the post (or its attached
-  follow-up) links a post-event summary; flag `several_review_links` if more than one (0 rows). 16 posts:
-  2017: 1 (41926), 2018: 1 (74876), 2019: 2 (56489), 2020: 1 (11201, via the follow-up), 2021: 10
-  (17908, and 12721 on 9 posts). Validation against the official list: see output/aws_events.notes.md.
+  follow-up) links a post-event summary; flag `several_review_links` if more than one (0 rows). The legacy
+  id 74876 is normalised to the canonical 74876-2 (`review_url_alias_normalised`). `has_review` = review_url
+  found. 16 posts: 2017: 1 (41926), 2018: 1 (74876-2), 2019: 2 (56489), 2020: 1 (11201, via the follow-up),
+  2021: 10 (17908, and 12721 on 9 posts). Validation against the official list: see output/aws_events.notes.md.
 - Impacts: `source_id` = the post's incident_id (the original post).
 - Events (one row per real-world event, grouping the per-service posts): output/aws_events.parquet.

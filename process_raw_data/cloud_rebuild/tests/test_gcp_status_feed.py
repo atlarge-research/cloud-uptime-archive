@@ -229,7 +229,7 @@ def test_window_in_text(text, expected):
 # --- review fixes: real final records (tests/fixtures/gcp_status_feed/final_records.json) ----
 
 FINAL = {}
-for _f in ("final_records.json", "final_records_2.json", "final_records_3.json"):
+for _f in ("final_records.json", "final_records_2.json", "final_records_3.json", "final_records_4.json"):
     FINAL |= json.loads((FIX / _f).read_text())
 
 
@@ -271,15 +271,23 @@ def test_impacted_regions(text, expected):
     assert gc.impacted_regions(text)[0] == expected
 
 
-def test_merged_post_dropped_and_attached_to_target():
+def test_merged_post_kept_as_source_record():
     out = final("eRgqHQLkbb87LA13Z9wB", "PtQCvMMdqsRLZLbdC11p")  # same doc, same products
-    assert "eRgqHQLkbb87LA13Z9wB" not in out.index
-    t = out.loc["PtQCvMMdqsRLZLbdC11p"]
+    child, t = out.loc["eRgqHQLkbb87LA13Z9wB"], out.loc["PtQCvMMdqsRLZLbdC11p"]
+    assert "merged_into:PtQCvMMdqsRLZLbdC11p" in child.time_flags.split(";")
     assert "merged_from:eRgqHQLkbb87LA13Z9wB" in t.time_flags.split(";")
-    # target times are not widened with the child's
-    assert t.start_time == ts("2024-06-25 18:58:00")
+    assert child.start_time == ts("2024-06-26 14:27:17") and t.start_time == ts("2024-06-25 18:58:00")
     assert gc.merged_into(rec("eRgqHQLkbb87LA13Z9wB")) == "PtQCvMMdqsRLZLbdC11p"
     assert gc.merged_into(rec("PtQCvMMdqsRLZLbdC11p")) is None
+
+
+def test_merged_post_impacts_survive_in_event():
+    ev, imp = final_events("eRgqHQLkbb87LA13Z9wB", "PtQCvMMdqsRLZLbdC11p")
+    assert list(ev.incident_id) == ["PtQCvMMdqsRLZLbdC11p"]  # the merge target is the event
+    child = imp[imp.source_id == "eRgqHQLkbb87LA13Z9wB"]
+    assert len(child) >= 1 and set(child.incident_id) == {"PtQCvMMdqsRLZLbdC11p"}
+    assert (child.start_time == ts("2024-06-26 14:27:17")).all()  # the post's own window
+    assert ev.end_time[0] == ts("2024-06-28 19:22:00")
 
 
 def test_merged_post_kept_when_target_missing():
@@ -521,14 +529,15 @@ def final_events(*keys, extra_docs=()):
 
 def test_review_full_mini_and_issue_summary(df):
     r = df.loc["fmEL9i2fArADKawkZAa2"]  # '## Incident Report' update
-    assert r.review_url == "https://status.cloud.google.com/incidents/fmEL9i2fArADKawkZAa2"
+    assert r.has_review and r.review_url == "https://status.cloud.google.com/incidents/fmEL9i2fArADKawkZAa2"
     assert "mini_review" not in r.time_flags
     old = df.loc["cloud-networking/18012"]  # 'ISSUE SUMMARY' (old format URL)
     assert old.review_url == "https://status.cloud.google.com/incident/cloud-networking/18012"
     m = final("k8vzThdsK2b8EviustGQ").loc["k8vzThdsK2b8EviustGQ"]  # '# Mini Incident Report' only
     assert m.review_url.endswith("/incidents/k8vzThdsK2b8EviustGQ") and "mini_review" in m.time_flags
+    assert m.has_review  # mini reports count
     none = final("google-stackdriver/19002").loc["google-stackdriver/19002"]
-    assert none.review_url == ""
+    assert none.review_url == "" and not none.has_review
 
 
 def test_review_posted_on_other_incident():
@@ -580,13 +589,49 @@ def test_event_from_old_format_children():
     assert set(imp[imp.source_id == "compute/19003"].service) == {"Google Compute Engine"}
 
 
-def test_event_from_strong_duplicates_only():
-    ev, imp = final_events("wkgW3cQ2hSYTJ2FdoUPu", "VFJvYvv8SrfDs1oe45H3")  # same title, 2h10m apart
-    assert list(ev.incident_id) == ["wkgW3cQ2hSYTJ2FdoUPu"] and "posts:2" in ev.time_flags[0]
-    ev2, _ = final_events("LdVmYRCym6X8E7ELZCtp", "k8vzThdsK2b8EviustGQ")  # identical times
-    assert len(ev2) == 1
+def test_title_only_duplicates_not_joined():
+    # App Engine Flex: resolved 15:01 PST, then a new onset at 15:52 PST -> two events
+    ev, _ = final_events("wkgW3cQ2hSYTJ2FdoUPu", "VFJvYvv8SrfDs1oe45H3")
+    assert sorted(ev.incident_id) == ["VFJvYvv8SrfDs1oe45H3", "wkgW3cQ2hSYTJ2FdoUPu"]
+    # Cloud Run: separate resolution notices, first ends 21:39:21, second begins 21:39:45
+    ev, _ = final_events("5kFqcg27NjQ1nkYFpfMM", "H1ezzg8Ks93xvAWn8KNw")
+    assert len(ev) == 2
+    out = final("5kFqcg27NjQ1nkYFpfMM", "H1ezzg8Ks93xvAWn8KNw")  # still flagged
+    assert "possible_duplicate_of:5kFqcg27NjQ1nkYFpfMM" in out.loc["H1ezzg8Ks93xvAWn8KNw"].time_flags
+
+
+def test_identical_window_duplicates_joined():
+    ev, _ = final_events("LdVmYRCym6X8E7ELZCtp", "k8vzThdsK2b8EviustGQ")  # identical start and end
+    assert len(ev) == 1 and "posts:2" in ev.time_flags[0]
     ev3, _ = final_events("wkgW3cQ2hSYTJ2FdoUPu", "cloud-networking/20011")  # unrelated
     assert len(ev3) == 2
+
+
+def test_event_gap_flag():
+    # xEPvmza9 + csCAJWEP ('A detailed incident report can be found on: <xEPv url>'): the report
+    # lists separate impact periods; the members' windows are 93 h apart
+    ev, imp = final_events("xEPvmza98b93ZU9T9bvA", "csCAJWEPw1Nzuw1K2Wgp")
+    assert list(ev.incident_id) == ["xEPvmza98b93ZU9T9bvA"]
+    flags = ev.time_flags[0].split(";")
+    assert "disjoint_impact_windows" in flags and any(f.startswith("event_gap_hours:") for f in flags)
+    assert sorted(imp.source_id.unique()) == ["csCAJWEPw1Nzuw1K2Wgp", "xEPvmza98b93ZU9T9bvA"]
+
+
+def test_event_bounds_from_members():
+    from cloud_rebuild.sources import gcp_events as ge
+    g_ = pd.DataFrame({
+        "start_time": [ts("2019-06-06 18:53"), ts("2019-06-06 18:56")],
+        "end_time": [pd.NaT, ts("2019-06-07 11:20")],
+        "time_flags": ["no_end;removed_from_feed", "text_onset_earlier"],
+        "first_notification": [ts("2019-06-06 19:00")] * 2, "last_notification": [ts("2019-06-07 11:20")] * 2,
+        "first_seen": [ts("2019-06-06 20:00")] * 2, "last_seen": [ts("2019-06-08")] * 2,
+        "start_precision_min": pd.array([1, 1], dtype="Int64"), "end_precision_min": pd.array([pd.NA, 1], dtype="Int64"),
+    }, index=["a", "b"])
+    out, flags = ge.aggregate_bounds(g_)
+    assert out["start_time"] == ts("2019-06-06 18:53") and out["end_time"] == ts("2019-06-07 11:20")
+    assert "no_end" not in flags and "member_without_end" in flags
+    assert "text_onset_earlier" not in flags  # start comes from 'a', which has no onset flag
+    assert pd.isna(out["end_precision_min"])  # one member without end precision
 
 
 def test_redirect_phrases():
@@ -598,3 +643,37 @@ def test_redirect_phrases():
     r2 = {"updates": [{"when": "2020-01-01T00:00:00Z", "text":
           "This is similar to https://status.cloud.google.com/incidents/abcdefghijklmnopqrst last week."}]}
     assert gc.redirect_links(r2) == []
+
+
+
+def test_review_old_report_sections():
+    # bigquery/18022: SUMMARY / DETAILED DESCRIPTION OF IMPACT / ROOT CAUSE / REMEDIATION AND PREVENTION
+    r = final("bigquery/18022").loc["bigquery/18022"]
+    assert r.has_review and r.review_url == "https://status.cloud.google.com/incident/bigquery/18022"
+    # new-format mini reports use the same section names but stay mini
+    assert gc.review_kind(rec("k8vzThdsK2b8EviustGQ")) == "mini"
+
+
+def test_review_workspace_report_link():
+    # 'A full incident report has been posted on the Google Workspace Status Dashboard [1]. [1] https://...'
+    r = final("eReZJt87sr6aF4WS6k1S").loc["eReZJt87sr6aF4WS6k1S"]
+    assert r.review_url == "https://www.google.com/appsstatus/dashboard/incidents/jPWZ4p7bTSq65P1b9Gfn"
+    assert r.has_review and "review_elsewhere" in r.time_flags and "mini_review" not in r.time_flags
+    # legacy G Suite link mapped to the migrated report (checked by hand)
+    z = final("zall/20008").loc[FINAL["zall/20008"]["feed_key"]]  # final record is new-format
+    assert z.review_url == "https://www.google.com/appsstatus/ir/bd9m3vkqwpvkk4j.pdf"
+
+
+def test_relations_table():
+    from cloud_rebuild.sources import gcp_status_feed as gsf
+    docs = [(FINAL[k]["first_seen"], FINAL[k]["last_seen"], [rec(k)])
+            for k in ("cloud-dataflow/20002", "zall/20003", "5kFqcg27NjQ1nkYFpfMM", "H1ezzg8Ks93xvAWn8KNw")]
+    docs = sorted(docs, key=lambda d: pd.Timestamp(d[0]))
+    vers = pd.DataFrame({"first_seen": [pd.Timestamp(d[0]) for d in docs], "last_seen": [pd.Timestamp(d[1]) for d in docs]})
+    scans = [gsf.scan_records(d[2]) for d in docs]
+    records = {gc.incident_key(r): r for d in docs for r in d[2]}
+    _, rel = gsf.build(vers, scans, records, {}, {})
+    got = set(map(tuple, rel[["source", "target", "type", "detail"]].values))
+    assert ("cloud-dataflow/20002", "zall/20003", "same_event_link", "") in got
+    assert ("cloud-dataflow/20002", "zall/20003", "mention", "") in got
+    assert ("H1ezzg8Ks93xvAWn8KNw", "5kFqcg27NjQ1nkYFpfMM", "possible_duplicate", "title_only") in got

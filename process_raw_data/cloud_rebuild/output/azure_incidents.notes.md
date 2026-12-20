@@ -48,28 +48,28 @@ azure_pir_history / azure_dashboard. See the three source notes for parsing rule
    outputs stage.
 
 ## Result
-- 356 incidents: 199 azure_status_history, 95 azure_pir_history, 62 azure_dashboard (dashboard-only,
+- 355 incidents: 199 azure_status_history, 95 azure_pir_history, 61 azure_dashboard (dashboard-only,
   45 of them banner-only).
-- azure_impacts: 4589 rows (4368 dashboard_cell, 221 post); 250 with region "" (non-regional columns or
+- azure_impacts: 4588 rows (4367 dashboard_cell, 221 post); 250 with region "" (non-regional columns or
   no region stated), 221 with service "".
-- Posts with a dashboard outage: 220 of 294 (26 by tracking ID, 194 by time only); 200 of them with
-  cells (the others matched only banner-only outages: metadata). 234 of 296 dashboard outages are
-  attached to a post; 10 remain `possible_match`. 51 posts got regions from the dashboard.
+- Posts with a dashboard outage: 220 of 294 (26 by tracking ID, 193 by time and 1 by review window); 200 of them with
+  cells (the others matched only banner-only outages: metadata). 235 of 296 dashboard outages are
+  attached to a post; 9 remain `possible_match`. 51 posts got regions from the dashboard.
 - Severity: degraded 161, informational 50, outage 6, unknown 139 (94 of the 294 posts: no matched cell
   outage; banner-only rows). Start precision: 1 min 289 rows, 60 min 37, ~178 min 24, NA 6.
 
-| start year | posts | with dashboard: by tracking ID | by time | dashboard-only rows | of which banner-only | possible_match |
+| start year | posts | with dashboard: by tracking ID | by time / review window | dashboard-only rows | of which banner-only | possible_match |
 |---|---|---|---|---|---|---|
 | 2017 | 13 | 0 | 2 | 0 | 0 | 0 |
 | 2018 | 89 | 0 | 74 | 14 | 13 | 3 |
-| 2019 | 63 | 0 | 51 | 15 | 11 | 5 |
+| 2019 | 63 | 0 | 51 | 14 | 11 | 4 |
 | 2020 | 37 | 0 | 26 | 9 | 8 | 1 |
 | 2021 | 32 | 0 | 23 | 3 | 3 | 0 |
 | 2022 | 24 | 1 | 19 | 4 | 3 | 0 |
 | 2023 | 13 | 10 | 0 | 8 | 3 | 0 |
 | 2024 | 17 | 11 | 0 | 8 | 4 | 1 |
 | 2025 | 5 | 2 | 1 | 1 | 0 | 0 |
-| total | 293 + 1 without start | 24 | 196 | 62 | 45 | 10 |
+| total | 293 + 1 without start | 24 | 196 | 61 | 45 | 9 |
 
 (Year = start, else first_seen; 1 PIR post has neither. A post with both kinds of match is counted
 under tracking ID in the overall 26 and under time in the table, hence the small differences.)
@@ -82,25 +82,31 @@ under tracking ID in the overall 26 and under time in the table, hence the small
   account). 2022-11-02 Key Vault: the public / Gov / China outages join YTGZ-1Z8 through the IDs the PIR
   declares (no dashboard-only Key Vault rows left). Cognitive Services 2019-04-12 and 8V39-P9Z keep
   their own regions and windows (the matched outages are banner-only).
-- The 10 remaining `possible_match` rows are the pairs a reviewer judged too generic or wrong
-  (Bot Service vs Service Bus North Europe, metrics vs weather, DevTest Labs vs Portal login, AKS vs
-  Email Alerts, Cloud Shell vs broad sign-in, Azure Portal 2018-05-23, Portal Australia 2019-04-16,
-  West/North Europe 2019-08-23, July 2020 advisory, Portal 2024-07-30 during KTY1-HW8). Each may still
+- The 9 remaining `possible_match` rows are the pairs a reviewer judged too generic or wrong
+  (Bot Service vs Service Bus North Europe, metrics vs weather, DevTest Labs vs Portal login, Cloud Shell
+  vs broad sign-in, Azure Portal 2018-05-23, Portal Australia 2019-04-16,
+  West/North Europe 2019-08-23, July 2020 advisory, Portal 2024-07-30 during KTY1-HW8); the former
+  "AKS vs Email Alerts" candidate was the Email Alerts RCA banner, now matched to its post. Each may still
   be a duplicate of the post, so the row count is not a lower bound on distinct events.
 - Known incidents: 1K80-N_8, PLP3-1W8, VN11-JD8 get their outage by tracking ID; SM79-F88, LN01-P8Z,
   NMB2-ND0, MFA 2018-11-19 and DNS 2019-05-02 by time. DNS 2019-05-02 has no regions in the post and
   takes the Network Infrastructure outage's 32 marked regions (`regions_from_dashboard`; the post
   describes a global DNS problem).
 
-## Phase 3: review_url, source_id
-- `review_url` comes from the post (see the source notes); dashboard-only rows have "". 204 of 356
-  incidents have a review (82 with the generic history-page link, no `preliminary_review` left). By start
-  year: 2017: 8, 2018: 41, 2019: 51, 2020: 28, 2021: 22, 2022: 21, 2023: 13, 2024: 15, 2025: 4. An
-  Azure incident row is already one event (posts and their dashboard outages are merged here), so no
-  further grouping is done for phase 3.
+## Phase 3: has_review, review_url, source_id
+- `has_review` / `review_url` come from the post (see the source notes): has_review = the post is an
+  RCA / PIR (review text in `description`); review_url only the event-specific tracking-ID link (""
+  for the 82 old RCAs without an ID). Azure's live history keeps about 5 years, so older tracking-ID
+  links may no longer resolve; the review text is in the `description` column. A dashboard review
+  banner ("RCA - Azure Email Alerts", 2019-09-26) is matched to its post by the stated impact window
+  (`matched_by_review_window`, metadata only) instead of being a dashboard-only row.
+- 204 of 355 incidents have a review, 122 with a link. Reviews by start year: 2017: 8, 2018: 41,
+  2019: 51, 2020: 28, 2021: 22, 2022: 21, 2023: 13, 2024: 15, 2025: 4; with a link: 2019: 18, 2020: 28,
+  2021: 22, 2022: 21, 2023: 13, 2024: 15, 2025: 4. Dashboard-only rows have no review. An Azure incident
+  row is already one event (posts and their dashboard outages are merged here), so no further grouping.
 - azure_impacts `source_id`: the service incident (cell) id for dashboard_cell rows, the post id for post
-  rows, the dashboard outage id for banner-only rows. Never empty; 4589 rows (4368 dashboard_cell, 221
-  post) after the per-cell split of impact rows.
+  rows, the dashboard outage id for banner-only rows. Never empty; 4588 rows (4367 dashboard_cell, 221
+  post).
 
 ## Caveats
 - Count events with care: Azure's own twin posts (4LRL-V8G / 4VWK-LPZ, 8V39-P9Z / PKJ8-TTZ) stay two

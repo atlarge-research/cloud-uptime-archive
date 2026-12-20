@@ -163,8 +163,14 @@ Cannot conclude:
 - azure_dashboard_impacts: `source_id` = the service incident (cell) id
   (`azure-dashboard-cell:<service>:<start>`) for dashboard_cell rows, the outage id for banner-only rows.
   Rows are per service incident and region (two service incidents of one service in one outage, e.g.
-  after the cloud split, stay apart): 4444 rows (4368 dashboard_cell, 76 post). Dashboard rows have no
+  after the cloud split, stay apart): 4444 rows (4367 dashboard_cell, 77 post). Dashboard rows have no
   review_url (review_url "").
+- One dashboard banner is itself a review: "RCA - Azure Email Alerts" shown on 2019-09-26 for the
+  2019-08-28 incident. That outage is not a new outage: has_review True, review_url "" (no tracking ID),
+  start/end = the impact window the review states (20:22 UTC 28 Aug - 01:35 UTC 29 Aug; time_source
+  text, precision 1, flags `review_banner`, `times_from_review_banner`), first_seen/last_seen keep when
+  the banner was shown; its impact rows use the stated window with evidence `post`. In
+  azure_incidents it is matched to the post with the same window (`matched_by_review_window`).
 
 ## Limitations
 - Shows what Azure chose to mark on the public dashboard; many incidents were communicated only via

@@ -248,13 +248,23 @@ PES_META = {
 }
 
 
+# Legacy PES ids posted in the dashboard text whose URL no longer resolves (redirects to the AWS
+# homepage) -> the canonical id of the same summary on the official list.
+PES_ALIASES = {"74876": "74876-2"}
+
+
 def review_url(texts) -> tuple[str, list[str]]:
     """review_url from aws.amazon.com/message/<id>/ links in raw texts (HTML or plain).
     Returns (url or "", flags). Several distinct links -> the first, flag several_review_links."""
     ids = list(dict.fromkeys(i for t in texts for i in PES_LINK_RE.findall(t or "")))
     if not ids:
         return "", []
-    return f"https://aws.amazon.com/message/{ids[0]}/", (["several_review_links"] if len(ids) > 1 else [])
+    flags = ["several_review_links"] if len(ids) > 1 else []
+    pid = ids[0]
+    if pid in PES_ALIASES:
+        pid = PES_ALIASES[pid]
+        flags.append("review_url_alias_normalised")
+    return f"https://aws.amazon.com/message/{pid}/", flags
 
 
 def pes_id(url: str) -> str:
@@ -263,12 +273,11 @@ def pes_id(url: str) -> str:
 
 
 def check_pes(urls) -> dict:
-    """Which official PES of the archive period are linked by at least one incident.
-    A linked id matches an official one if equal or a prefix of it ("74876" -> "74876-2")."""
+    """Which official PES of the archive period are linked by at least one incident (exact ids)."""
     linked = {pes_id(u) for u in urls if u}
-    found = {k: sorted(x for x in linked if x == k or k.startswith(x + "-")) for k in OFFICIAL_PES}
-    return {"found": {k: v for k, v in found.items() if v}, "missing": [k for k, v in found.items() if not v],
-            "not_official": sorted(x for x in linked if not any(x == k or k.startswith(x + "-") for k in OFFICIAL_PES))}
+    return {"found": sorted(k for k in OFFICIAL_PES if k in linked),
+            "missing": [k for k in OFFICIAL_PES if k not in linked],
+            "not_official": sorted(x for x in linked if x not in OFFICIAL_PES)}
 
 
 # --------------------------------------------------------------------------- text helpers
@@ -446,6 +455,8 @@ RECUR_RE = re.compile(r"\b(?:once again|again|recurr\w*|re-?occurr?\w*)\b", re.I
 # Onset: "Beginning at A", "Starting A", "began at A", "logs from A are not being delivered".
 ONSET_PRE_RE = re.compile(
     r"\b(?:beginning|starting|began|begun|started|start)\s+(?:(?:at|on|around|approximately|from|in)\s+)*$", re.I)
+# "At 4:33 AM PDT one of 10 datacenters ... saw a failure of utility power": the stated onset of the cause.
+CAUSE_ONSET_RE = re.compile(r"\b(?:saw|experienced|suffered|had|lost)\s+(?:a\s+)?(?:failure|loss|outage)\s+of\b", re.I)
 FROM_PRE_RE = re.compile(r"\bfrom\s+$", re.I)
 FROM_POST_RE = re.compile(r"^\s*,?\s*(?:are|is|were|was|have|has|had)\b", re.I)
 NOT_ONSET_RE = re.compile(r"\b(?:recover\w*|improv\w*|mitigat\w*|notif\w*|engaged|communicat\w*|identif\w*|"
@@ -598,7 +609,8 @@ def evidence(text: str, ref: datetime, default_offset: float) -> Evidence:
                     ev.flags.append("zone_mismatch")
             if t is None:
                 continue
-            onset = (ONSET_PRE_RE.search(pre) or (FROM_PRE_RE.search(pre) and FROM_POST_RE.search(post))) \
+            onset = (ONSET_PRE_RE.search(pre) or (FROM_PRE_RE.search(pre) and FROM_POST_RE.search(post))
+                     or (AT_PRE_RE.search(pre) and CAUSE_ONSET_RE.search(post))) \
                 and not NOT_ONSET_RE.search(pre[-40:])
             ctx = pre + post
             # partial-recovery words anywhere later in the sentence ("..., but some workflows

@@ -117,7 +117,7 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
         "service_id": service, "service_name": ov.get("service_name", ""),
         "title": ac.strip_html(str(title)), "description": text_all,
         "severity_raw": str(ev.get("status", "")), "severity": ac.severity(str(ev.get("status", ""))),
-        "start_precision_min": sprec, "end_precision_min": eprec, "review_url": rurl,
+        "start_precision_min": sprec, "end_precision_min": eprec, "review_url": rurl, "has_review": bool(rurl),
         # impacted services with their own peak level ("max"), for the impacts table
         "_impacted": [(k, str((v or {}).get("max", ""))) for k, v in sorted(impacted.items())],
         "start_time": start, "end_time": end, "time_source": src, "time_flags": ";".join(dict.fromkeys(flags)),

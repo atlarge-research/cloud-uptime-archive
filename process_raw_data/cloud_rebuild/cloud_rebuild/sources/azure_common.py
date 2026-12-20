@@ -1036,17 +1036,13 @@ _REVIEW_TITLE_RE = re.compile(
 _REVIEW_TEXT_RE = re.compile(r"(?:^|\n)\s*What went wrong(?: and why)?\??", re.I)
 
 
-def review_info(title: str, text: str, tracking_id: str) -> tuple[str, list[str]]:
-    """(review_url, flags) for a post. A post is a post-incident review when its title says so ("RCA -",
-    "Post Incident Review (PIR) -", "Preliminary PIR", "- Preliminary RCA") or it has the PIR section
-    "What went wrong and why?". review_url = the status history link with the tracking ID, else the
-    history page (``review_url_generic``: old posts without an ID are no longer listed there). A
-    preliminary review gets ``preliminary_review``."""
+def review_info(title: str, text: str, tracking_id: str) -> tuple[bool, str, list[str]]:
+    """(has_review, review_url, flags) for a post. A post is a post-incident review (its text, in
+    ``description``, is the review) when its title says so ("RCA -", "Post Incident Review (PIR) -",
+    "Preliminary PIR", "- Preliminary RCA") or it has the PIR section "What went wrong and why?".
+    review_url = the event-specific status history link with the tracking ID; "" without an ID (old
+    posts are no longer on the live history page). A preliminary review gets ``preliminary_review``."""
     if not (_REVIEW_TITLE_RE.search(title or "") or _REVIEW_TEXT_RE.search(text or "")):
-        return "", []
-    flags = []
-    if re.search(r"\bPreliminary\b", title or "", re.I):
-        flags.append("preliminary_review")
-    if tracking_id:
-        return f"{HISTORY_URL}?trackingId={tracking_id}", flags
-    return HISTORY_URL, flags + ["review_url_generic"]
+        return False, "", []
+    flags = ["preliminary_review"] if re.search(r"\bPreliminary\b", title or "", re.I) else []
+    return True, (f"{HISTORY_URL}?trackingId={tracking_id}" if tracking_id else ""), flags

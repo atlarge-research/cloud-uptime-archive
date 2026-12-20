@@ -24,10 +24,13 @@
       service named only in the post body counts a little but is never enough on its own.
    c. decision (``decide``): exactly one supported candidate, or one clearly better supported than the
       others -> match (``matched_by_time``); otherwise no match, ``possible_match:<ids>`` on the outage.
+   A dashboard review banner (an RCA shown on the dashboard, see azure_dashboard) is matched to the post
+   with the same stated impact window (``matched_by_review_window``) before the time candidates.
 3. Matched posts keep their own times and text. A post without regions takes the matched cell
    outages' regions (location_source dashboard_cell, ``regions_from_dashboard``); severity = highest of
    the matched cell outages (``severity_from_dashboard``); ``dashboard_outage:<id>`` for every matched
-   outage. A matched banner-only outage (no cells) is metadata only: its id is recorded, nothing else.
+   outage. A matched banner-only outage (no cells) or review banner is metadata only: its id is
+   recorded (a review banner also sets has_review), nothing else.
 4. Unmatched dashboard outages are rows of their own (source azure_dashboard, ``dashboard_only``).
 5. azure_impacts: posts matched to cell outages get those outages' (service, region) interval rows
    (evidence dashboard_cell, own times and poll precision) plus one row per post region that no cell
@@ -244,6 +247,22 @@ def decide(cands: list[tuple[float, str, str]]) -> tuple[str | None, list[str]]:
     return None, sorted({pid for _, pid in ok} | set(weak))
 
 
+def review_window_match(posts: pd.DataFrame, o: dict) -> str | None:
+    """A dashboard review banner ("RCA - Azure Email Alerts") belongs to the post with the same stated
+    impact window (start and end within 5 min)."""
+    rs, re_ = o.get("_review_start"), o.get("_review_end")
+    if rs is None or re_ is None or pd.isna(rs) or pd.isna(re_):
+        return None
+    tol = pd.Timedelta(minutes=5)
+    c = posts[((posts["start_time"] - rs).abs() <= tol) & ((posts["end_time"] - re_).abs() <= tol)]
+    return c["incident_id"].iloc[0] if len(c) == 1 else None
+
+
+def metadata_only(o: dict) -> bool:
+    """Matched outages that add no impact detail to a post: banner-only outages and review banners."""
+    return o["_rule"] == 4 or bool(o.get("has_review"))
+
+
 def match(posts: pd.DataFrame, dash: pd.DataFrame) -> tuple[dict, dict, dict]:
     """(post_id -> [(outage_id, how)], outage_id -> post_id, outage_id -> [possible post ids])."""
     p = posts[posts["start_time"].notna()].copy()
@@ -260,6 +279,11 @@ def match(posts: pd.DataFrame, dash: pd.DataFrame) -> tuple[dict, dict, dict]:
             out_match[oid] = exact[oid]
             continue
         if oid in ambiguous:
+            continue
+        rv = review_window_match(p, o)
+        if rv:
+            post_matches[rv].append((oid, "review_window"))
+            out_match[oid] = rv
             continue
         pid, maybe = decide(time_candidates(p, o))
         if pid:
@@ -280,11 +304,17 @@ def build(posts: pd.DataFrame, dash: pd.DataFrame, dash_imp: pd.DataFrame, post_
     rows = []
     for r in posts.to_dict("records"):
         ms = post_matches.get(r["incident_id"], [])
-        cell_outs = [dmap[oid] for oid, _ in ms if dmap[oid]["_rule"] != 4]
+        cell_outs = [dmap[oid] for oid, _ in ms if not metadata_only(dmap[oid])]
+        for o in (dmap[oid] for oid, _ in ms):
+            if o.get("has_review") and not r["has_review"]:
+                r["has_review"] = True  # the review was shown on the dashboard
+                r["review_url"] = r["review_url"] or o.get("review_url", "")
         if ms:
             flags = [f"dashboard_outage:{oid}" for oid, _ in ms]
             if any(how == "time" for _, how in ms):
                 flags.append("matched_by_time")
+            if any(how == "review_window" for _, how in ms):
+                flags.append("matched_by_review_window")
             sev = max((o["severity"] for o in cell_outs), key=lambda x: SEV_ORDER[x], default="")
             if sev:
                 r["severity"] = sev
@@ -356,6 +386,8 @@ def run() -> pd.DataFrame:
     dash = _load("azure_dashboard")
     for c in ("_banner_tids", "_cand_tids", "_banner_text"):
         dash[c] = dash[c].fillna("")
+    for c in ("_review_start", "_review_end"):
+        dash[c] = pd.to_datetime(dash[c], utc=True)
     dash_imp = pd.read_parquet(config.OUTPUT / "azure_dashboard_impacts.parquet")
     post_imp = pd.concat([pd.read_parquet(config.OUTPUT / f"{n}_impacts.parquet")
                           for n in ("azure_status_history", "azure_pir_history")]).drop_duplicates(

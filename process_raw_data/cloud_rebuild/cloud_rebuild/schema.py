@@ -20,7 +20,8 @@ COLUMNS = {
     "description": "string",       # plain text, final version seen
     "severity_raw": "string",      # provider's own level, verbatim (e.g. "2", "medium", "Warning")
     "severity": "string",          # informational | degraded | outage | "" (unknown); see README
-    "review_url": "string",        # link to the provider's post-incident review, "" if none found
+    "has_review": "boolean",       # a post-incident review of this event was published (text found)
+    "review_url": "string",        # event-specific link to that review, "" if none is known
     # Time (all UTC)
     "start_time": UTC_TS,
     "end_time": UTC_TS,
@@ -76,13 +77,15 @@ def conform(df: pd.DataFrame, columns: dict = COLUMNS) -> pd.DataFrame:
     out = df.copy()
     for c, t in columns.items():
         if c not in out:
-            out[c] = pd.NaT if t == UTC_TS else (pd.NA if t == "Int64" else "")
+            out[c] = pd.NaT if t == UTC_TS else ({"Int64": pd.NA, "boolean": False}.get(t, ""))
     out = out[list(columns)]
     for c, t in columns.items():
         if t == UTC_TS:
             out[c] = pd.to_datetime(out[c], utc=True)
         elif t == "Int64":
             out[c] = pd.to_numeric(out[c]).astype("Int64")
+        elif t == "boolean":
+            out[c] = out[c].fillna(False).astype("boolean")
         else:
             out[c] = out[c].fillna("").astype("string")
     return out
@@ -120,6 +123,8 @@ def validate_impacts(df: pd.DataFrame, incidents: pd.DataFrame) -> list[str]:
     problems = []
     if list(df.columns) != list(IMPACT_COLUMNS):
         return [f"columns differ from impact schema: {list(df.columns)}"]
+    if (df["source_id"] == "").any():
+        problems.append(f"{(df['source_id'] == '').sum()} impact rows without source_id")
     orphans = ~df["incident_id"].isin(incidents["incident_id"])
     if orphans.any():
         problems.append(f"{orphans.sum()} impact rows without an incident")

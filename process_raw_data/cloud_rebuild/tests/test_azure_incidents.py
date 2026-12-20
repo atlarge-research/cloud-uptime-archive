@@ -248,20 +248,39 @@ def test_review_url_from_real_posts():
     from cloud_rebuild.sources import azure_common as ac
     posts = _posts()
     r = posts[posts["incident_id"] == "azure:SM79-F88"].iloc[0]  # "RCA - Authentication errors ..."
-    assert r["review_url"] == "https://azure.status.microsoft/en-us/status/history/?trackingId=SM79-F88"
+    assert bool(r["has_review"]) and r["review_url"] == "https://azure.status.microsoft/en-us/status/history/?trackingId=SM79-F88"
     ytgz = _pir_post("YTGZ-1Z8.html").iloc[0]  # "Post Incident Review (PIR) - ..."
-    assert ytgz["review_url"].endswith("?trackingId=YTGZ-1Z8")
-    # an old RCA without tracking ID: the history page, flagged
+    assert bool(ytgz["has_review"]) and ytgz["review_url"].endswith("?trackingId=YTGZ-1Z8")
+    # an old RCA without tracking ID: has_review, but no event-specific link
     h = _hist_posts("hist_20191110.html")
     st = h[(h["title"] == "RCA - Storage - West Europe") & (h["start_time"] == ts("2019-10-30 10:17"))].iloc[0]
-    assert st["review_url"] == ac.HISTORY_URL and "review_url_generic" in st["time_flags"]
+    assert bool(st["has_review"]) and st["review_url"] == "" and "review_url_generic" not in st["time_flags"]
     # status updates are no reviews
     m = _hist_posts("hist_20180126.html").iloc[0]  # "App Service - Service management issues"
-    assert m["review_url"] == ""
-    url, flags = ac.review_info("Preliminary Post Incident Review (PIR) - Azure Front Door", "", "KTY1-HW8")
-    assert url.endswith("KTY1-HW8") and flags == ["preliminary_review"]
-    assert ac.review_info("South Central US - Preliminary RCA", "", "")[1] == ["preliminary_review", "review_url_generic"]
-    assert ac.review_info("Mitigated - X", "What happened?\nWhat went wrong and why?\n...", "AB12-C34")[0] != ""
+    assert not bool(m["has_review"]) and m["review_url"] == ""
+    assert ac.review_info("Preliminary Post Incident Review (PIR) - Azure Front Door", "", "KTY1-HW8") == (
+        True, ac.HISTORY_URL + "?trackingId=KTY1-HW8", ["preliminary_review"])
+    assert ac.review_info("South Central US - Preliminary RCA", "", "") == (True, "", ["preliminary_review"])
+    assert ac.review_info("Mitigated - X", "What happened?\nWhat went wrong and why?\n...", "AB12-C34")[0]
+
+
+def test_review_banner_on_dashboard_is_the_posts_review_not_a_new_outage():
+    # 2019-09-26 04:00: banner "RCA - Azure Email Alerts" (impact 20:22 UTC 28 Aug - 01:35 UTC 29 Aug)
+    c, o, i = _dash_seq("2019-09-26 03:00:01", "2019-09-26 04:00:01", "2019-09-26 05:00:01")
+    r = o.iloc[0]
+    assert bool(r["has_review"]) and r["review_url"] == ""
+    assert (r["start_time"], r["end_time"]) == (ts("2019-08-28 20:22"), ts("2019-08-29 01:35"))
+    assert r["time_source"] == "text" and "times_from_review_banner" in r["time_flags"]
+    assert r["first_seen"] == ts("2019-09-26 04:00:01")
+    assert set(i["evidence"]) == {"post"} and (i["start_time"] == ts("2019-08-28 20:22")).all()
+    # with the post: one row, the post's own window and regions, banner recorded as metadata
+    posts = _hist_posts("hist_email_alerts.html")
+    df, imp = _build(posts, [o], [i])
+    assert len(df) == 1
+    p = df.iloc[0]
+    assert "matched_by_review_window" in p["time_flags"] and f"dashboard_outage:{r['incident_id']}" in p["time_flags"]
+    assert bool(p["has_review"]) and (p["start_time"], p["end_time"]) == (ts("2019-08-28 20:22"), ts("2019-08-29 01:35"))
+    assert set(imp["evidence"]) == {"post"} and (imp["source_id"] == p["incident_id"]).all()
 
 
 def test_impacts_have_source_ids():

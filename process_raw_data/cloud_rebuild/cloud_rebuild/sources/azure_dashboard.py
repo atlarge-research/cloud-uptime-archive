@@ -808,6 +808,8 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             "_cells": ";".join(r["incident_id"] for r in g),
         })
     rows += banner_only_outages(recs, threads, per, find, btimes, canonical, group_tids, rows)
+    for r in rows:
+        mark_review_banner(r)
     df = pd.DataFrame(rows)
     df = df.sort_values(["start_time", "incident_id"]).reset_index(drop=True)
     dup = df.groupby("incident_id").cumcount()
@@ -972,6 +974,31 @@ def _write(df: pd.DataFrame, name: str) -> pd.DataFrame:
     return out
 
 
+def mark_review_banner(row: dict) -> None:
+    """An outage whose banner is a post-incident review ("RCA - Azure Email Alerts", shown on the
+    dashboard weeks after the event) is not a new outage: has_review, review_url from its tracking ID,
+    and start/end = the impact window the review states (time_source text, flags `review_banner`,
+    `times_from_review_banner`); first_seen/last_seen keep when the banner was shown."""
+    text = row.get("_banner_text") or ""
+    title = text.split("\n", 1)[0]
+    tid = (row.get("_banner_tids") or "").split(";")[0]
+    has, url, rflags = ac.review_info(title, text, tid)
+    row["has_review"], row["review_url"] = has, url
+    row["_review_start"] = row["_review_end"] = pd.NaT
+    if not has:
+        return
+    flags = [f for f in row["time_flags"].split(";") if f] + ["review_banner"] + rflags
+    tf = ac.time_fields(text, row["start_time"].date())
+    if tf["start_time"] is not None and tf["end_time"] is not None:
+        row["_review_start"], row["_review_end"] = pd.Timestamp(tf["start_time"]), pd.Timestamp(tf["end_time"])
+        row["start_time"], row["end_time"] = row["_review_start"], row["_review_end"]
+        row["time_source"] = "text"
+        row["start_precision_min"] = row["end_precision_min"] = 1
+        flags = [f for f in flags if not f.startswith(("poll_", "start_poll_")) and f != "end_censored"]
+        flags.append("times_from_review_banner")
+    row["time_flags"] = ";".join(dict.fromkeys(flags))
+
+
 def _ipre(prev, first) -> object:
     return precision_min((first - prev).total_seconds() / 3600) if prev is not None and not pd.isna(prev) else pd.NA
 
@@ -987,6 +1014,21 @@ def cell_impacts(cells: pd.DataFrame, outages: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for o in outages.to_dict("records"):
         members = [by_cell[c] for c in o["_cells"].split(";") if c]
+        if members and pd.notna(o.get("_review_start", pd.NaT)):
+            # a review banner: the cells only mark the notice; one row per marked (service, region)
+            # with the impact window the review states, evidence post
+            seen = set()
+            for m in members:
+                for iv in m["_ivs"]:
+                    reg = iv["key"] if iv["key"] in ac.REGION_NAMES else ""
+                    if (m["incident_id"], reg) in seen:
+                        continue
+                    seen.add((m["incident_id"], reg))
+                    rows.append({"provider": "azure", "incident_id": o["incident_id"], "service": m["service_name"],
+                                 "region": reg, "start_time": o["start_time"], "end_time": o["end_time"],
+                                 "start_precision_min": 1, "end_precision_min": 1, "severity": o["severity"],
+                                 "severity_raw": o["severity_raw"], "evidence": "post", "source_id": m["incident_id"]})
+            continue
         if not members:
             for reg in (o["regions"].split(";") if o["regions"] else [""]):
                 rows.append({"provider": "azure", "incident_id": o["incident_id"], "service": "", "region": reg,

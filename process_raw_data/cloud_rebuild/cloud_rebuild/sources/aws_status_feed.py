@@ -277,7 +277,7 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
             "time_flags": ";".join(dict.fromkeys(flags + tflags)),
             "first_notification": p["first_update"], "last_notification": p["last_update"],
             "first_seen": g["first_seen"].min(), "last_seen": g["last_seen"].max(),
-            "review_url": rurl,
+            "review_url": rurl, "has_review": bool(rurl),
             **loc,
         }
         (follow_ups if is_follow_up(p) else rows).append(row)
@@ -317,6 +317,7 @@ def attach_follow_ups(df: pd.DataFrame, follow_ups: list[dict]) -> tuple[list[st
         df.at[i, "time_flags"] = ";".join(x for x in (df.at[i, "time_flags"], "has_follow_up_post") if x)
         if f["review_url"] and not df.at[i, "review_url"]:
             df.at[i, "review_url"] = f["review_url"]  # the follow-up links the post-event summary
+            df.at[i, "has_review"] = True
         attached.append(f"{f['incident_id']} -> {df.at[i, 'incident_id']}")
     return attached, dropped
 

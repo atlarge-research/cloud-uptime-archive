@@ -20,16 +20,16 @@
 
 |                       |   2016 |   2017 |   2018 |   2019 |   2020 |   2021 |   2022 |   2023 |   2024 |   2025 |
 |:----------------------|-------:|-------:|-------:|-------:|-------:|-------:|-------:|-------:|-------:|-------:|
-| aws_events            |     11 |    101 |    101 |     86 |     94 |     84 |     59 |     48 |     26 |     15 |
+| aws_events            |     11 |    107 |    107 |     93 |    100 |     88 |     59 |     48 |     26 |     15 |
 | aws_health_dashboard  |      0 |      0 |      0 |      0 |      0 |      0 |     45 |     48 |     26 |     15 |
 | aws_status_feed       |     11 |    183 |    141 |    122 |    123 |    118 |     60 |     19 |      0 |      0 |
 | azure_dashboard       |      0 |      2 |     93 |     67 |     37 |     27 |     28 |     18 |     19 |      5 |
 | azure_dashboard_cells |      0 |      6 |    371 |    217 |    174 |     44 |     57 |    255 |    173 |     33 |
-| azure_incidents       |      0 |     13 |    103 |     78 |     46 |     35 |     28 |     21 |     25 |      6 |
+| azure_incidents       |      0 |     13 |    103 |     77 |     46 |     35 |     28 |     21 |     25 |      6 |
 | azure_pir_history     |      0 |      0 |      0 |      4 |     37 |     32 |     24 |     13 |     14 |      4 |
 | azure_status_history  |      0 |     13 |     89 |     63 |     14 |      0 |      0 |      0 |     15 |      5 |
-| gcp_events            |      6 |     70 |     90 |    104 |     67 |     91 |    197 |    329 |    160 |     18 |
-| gcp_status_feed       |      6 |     70 |     96 |    144 |    149 |    145 |    204 |    339 |    162 |     19 |
+| gcp_events            |      6 |     70 |     91 |    106 |     67 |     91 |    198 |    330 |    161 |     19 |
+| gcp_status_feed       |      6 |     70 |     96 |    144 |    149 |    145 |    210 |    351 |    164 |     19 |
 
 ### Months without incidents
 
@@ -51,20 +51,20 @@
 |   year |   incidents |   no_start |   no_end |   flagged |   dur_median_h |   dur_gt_7d |   with_region |
 |-------:|------------:|-----------:|---------:|----------:|---------------:|------------:|--------------:|
 |   2016 |          11 |          0 |        0 |        11 |           1.35 |           0 |            11 |
-|   2017 |         101 |          0 |        0 |       101 |           1.53 |           0 |            91 |
-|   2018 |         101 |          0 |        0 |       101 |           1.5  |           0 |            89 |
-|   2019 |          86 |          0 |        0 |        86 |           2.14 |           0 |            70 |
-|   2020 |          94 |          0 |        0 |        94 |           2.71 |           0 |            75 |
-|   2021 |          84 |          0 |        0 |        84 |           2.37 |           0 |            79 |
+|   2017 |         107 |          0 |        0 |       107 |           1.53 |           0 |            96 |
+|   2018 |         107 |          0 |        0 |       107 |           1.67 |           0 |            95 |
+|   2019 |          93 |          0 |        0 |        93 |           2.08 |           0 |            75 |
+|   2020 |         100 |          0 |        0 |       100 |           2.8  |           0 |            81 |
+|   2021 |          88 |          0 |        0 |        88 |           2.46 |           0 |            83 |
 |   2022 |          59 |          0 |        0 |        59 |           1.72 |           0 |            52 |
 |   2023 |          48 |          0 |        0 |        48 |           3.38 |           0 |            40 |
 |   2024 |          26 |          0 |        0 |        26 |           1.94 |           0 |            22 |
 |   2025 |          15 |          0 |        0 |        15 |           2.67 |           0 |            11 |
 
-- time_source: {'text': 550, 'text+notification': 33, 'notification': 32, 'mixed': 6, 'notification+text': 4}
-- location_source: {'service_id': 515, 'none': 85, 'text': 25}
-- scope: {'regional': 512, 'unspecified': 102, 'multi_region': 6, 'global': 5}
-- top time_flags: {'posts:1': 538, 'grouped_by:same_region_time': 78, 'posts:2': 48, 'end_not_stated': 36, 'no_time_in_text': 32, 'posts:3': 19, 'zone_assumed': 18, 'multiple_ranges': 17, 'posts:4': 11, 'merged_entries_with_different_date': 6}
+- time_source: {'text': 580, 'text+notification': 33, 'notification': 33, 'mixed': 5, 'notification+text': 3}
+- location_source: {'service_id': 541, 'none': 88, 'text': 25}
+- scope: {'regional': 538, 'unspecified': 105, 'multi_region': 6, 'global': 5}
+- top time_flags: {'posts:1': 579, 'posts:2': 44, 'end_not_stated': 37, 'no_time_in_text': 33, 'multiple_ranges': 18, 'zone_assumed': 18, 'posts:3': 17, 'posts:4': 7, 'merged_entries_with_different_date': 6, 'final_version_has_fewer_updates': 4}
 
 #### `aws_health_dashboard`
 
@@ -86,17 +86,17 @@
 |-------:|------------:|-----------:|---------:|----------:|---------------:|------------:|--------------:|
 |   2016 |          11 |          0 |        0 |         1 |           1.35 |           0 |            11 |
 |   2017 |         183 |          0 |        0 |        25 |           2.42 |           0 |           172 |
-|   2018 |         141 |          0 |        0 |        17 |           1.4  |           0 |           129 |
-|   2019 |         122 |          0 |        0 |        19 |           2.08 |           0 |           104 |
+|   2018 |         141 |          0 |        0 |        18 |           1.4  |           0 |           129 |
+|   2019 |         122 |          0 |        0 |        18 |           2.09 |           0 |           104 |
 |   2020 |         123 |          0 |        0 |        30 |           3.23 |           0 |           102 |
 |   2021 |         118 |          0 |        0 |        30 |           2.65 |           0 |           111 |
 |   2022 |          60 |          0 |        0 |         9 |           1.76 |           0 |            53 |
 |   2023 |          19 |          0 |        0 |         3 |           3.32 |           0 |            15 |
 
-- time_source: {'text': 704, 'notification': 35, 'text+notification': 34, 'notification+text': 4}
+- time_source: {'text': 705, 'notification': 35, 'text+notification': 34, 'notification+text': 3}
 - location_source: {'service_id': 672, 'none': 80, 'text': 25}
 - scope: {'regional': 669, 'unspecified': 101, 'global': 4, 'multi_region': 3}
-- top time_flags: {'no_time_in_text': 35, 'end_not_stated': 34, 'multiple_ranges': 23, 'merged_entries_with_different_date': 14, 'zone_assumed': 13, 'meridiem_inferred': 5, 'zone_corrected': 4, 'start_from_first_notification': 4, 'final_version_has_fewer_updates': 4, 'onset_before_range': 3}
+- top time_flags: {'no_time_in_text': 35, 'end_not_stated': 34, 'multiple_ranges': 23, 'merged_entries_with_different_date': 14, 'zone_assumed': 13, 'meridiem_inferred': 5, 'zone_corrected': 4, 'final_version_has_fewer_updates': 4, 'start_from_first_notification': 3, 'onset_before_range': 3}
 
 #### `azure_dashboard`
 
@@ -112,10 +112,10 @@
 |   2024 |          19 |          0 |        0 |        19 |            6   |           0 |            15 |
 |   2025 |           5 |          0 |        0 |         5 |            3   |           0 |             5 |
 
-- time_source: {'snapshot': 296}
+- time_source: {'snapshot': 295, 'text': 1}
 - location_source: {'dashboard_cell': 223, 'none': 55, 'title': 18}
 - scope: {'regional': 121, 'unspecified': 99, 'multi_region': 76}
-- top time_flags: {'poll_1h': 197, 'grouped_by_banner': 185, 'poll_3h': 98, 'banner_only': 73, 'advisory': 50, 'grouped_by_tracking_id': 35, 'some_columns_not_regions': 28, 'joined_ambiguous_cells': 10, 'banner_ambiguous': 3, 'poll_2h': 1}
+- top time_flags: {'poll_1h': 196, 'grouped_by_banner': 185, 'poll_3h': 98, 'banner_only': 73, 'advisory': 50, 'grouped_by_tracking_id': 35, 'some_columns_not_regions': 28, 'joined_ambiguous_cells': 10, 'banner_ambiguous': 3, 'poll_2h': 1}
 
 #### `azure_dashboard_cells`
 
@@ -140,9 +140,9 @@
 
 |   year |   incidents |   no_start |   no_end |   flagged |   dur_median_h |   dur_gt_7d |   with_region |
 |-------:|------------:|-----------:|---------:|----------:|---------------:|------------:|--------------:|
-|   2017 |          13 |          0 |        0 |         9 |           5.13 |           0 |             9 |
-|   2018 |         103 |          1 |        1 |        95 |           3.24 |           0 |            72 |
-|   2019 |          78 |          1 |        1 |        74 |           3.53 |           0 |            50 |
+|   2017 |          13 |          0 |        0 |         3 |           5.13 |           0 |             9 |
+|   2018 |         103 |          1 |        1 |        91 |           3.24 |           0 |            72 |
+|   2019 |          77 |          1 |        1 |        67 |           3.56 |           0 |            50 |
 |   2020 |          46 |          0 |        0 |        37 |           2.98 |           1 |            24 |
 |   2021 |          35 |          0 |        1 |        29 |           4.24 |           0 |            17 |
 |   2022 |          28 |          0 |        0 |        25 |           9.79 |           0 |            21 |
@@ -150,10 +150,10 @@
 |   2024 |          25 |          3 |        3 |        24 |           3.7  |           0 |            20 |
 |   2025 |           6 |          0 |        0 |         4 |           5.78 |           0 |             4 |
 
-- time_source: {'text': 288, 'snapshot': 62, 'none': 6}
-- location_source: {'title': 144, 'none': 116, 'dashboard_cell': 68, 'text': 28}
-- scope: {'regional': 138, 'unspecified': 116, 'multi_region': 96, 'global': 6}
-- top time_flags: {'severity_from_dashboard': 200, 'matched_by_time': 196, 'review_url_generic': 82, 'dashboard_only': 62, 'regions_from_dashboard': 51, 'banner_only': 45, 'poll_1h': 37, 'approximate': 31, 'poll_3h': 25, 'converted_tz': 12}
+- time_source: {'text': 288, 'snapshot': 61, 'none': 6}
+- location_source: {'title': 144, 'none': 116, 'dashboard_cell': 67, 'text': 28}
+- scope: {'regional': 138, 'unspecified': 115, 'multi_region': 96, 'global': 6}
+- top time_flags: {'severity_from_dashboard': 200, 'matched_by_time': 196, 'dashboard_only': 61, 'regions_from_dashboard': 51, 'banner_only': 45, 'poll_1h': 36, 'approximate': 31, 'poll_3h': 25, 'converted_tz': 12, 'year_inferred': 10}
 
 #### `azure_pir_history`
 
@@ -176,9 +176,9 @@
 
 |   year |   incidents |   no_start |   no_end |   flagged |   dur_median_h |   dur_gt_7d |   with_region |
 |-------:|------------:|-----------:|---------:|----------:|---------------:|------------:|--------------:|
-|   2017 |          13 |          0 |        0 |         8 |           5.13 |           0 |             9 |
-|   2018 |          89 |          1 |        1 |        53 |           4.21 |           0 |            55 |
-|   2019 |          63 |          1 |        1 |        39 |           5.21 |           0 |            32 |
+|   2017 |          13 |          0 |        0 |         2 |           5.13 |           0 |             9 |
+|   2018 |          89 |          1 |        1 |        23 |           4.21 |           0 |            55 |
+|   2019 |          63 |          1 |        1 |        14 |           5.21 |           0 |            32 |
 |   2020 |          14 |          0 |        0 |         7 |           4.34 |           0 |             5 |
 |   2024 |          15 |          3 |        3 |        12 |           4.94 |           0 |            10 |
 |   2025 |           5 |          0 |        0 |         2 |           8.55 |           0 |             2 |
@@ -186,7 +186,7 @@
 - time_source: {'text': 194, 'none': 5}
 - location_source: {'title': 94, 'none': 86, 'text': 19}
 - scope: {'regional': 83, 'unspecified': 76, 'multi_region': 38, 'global': 2}
-- top time_flags: {'review_url_generic': 82, 'approximate': 18, 'converted_tz': 10, 'year_inferred': 7, 'multiple_windows': 6, 'disjoint_windows': 6, 'cloud_wide': 6, 'extended_window': 5, 'merged_reposts': 5, 'no_time_in_text': 3}
+- top time_flags: {'approximate': 18, 'converted_tz': 10, 'year_inferred': 7, 'multiple_windows': 6, 'disjoint_windows': 6, 'cloud_wide': 6, 'extended_window': 5, 'merged_reposts': 5, 'no_time_in_text': 3, 'merged_notice': 2}
 
 #### `gcp_events`
 
@@ -194,19 +194,19 @@
 |-------:|------------:|-----------:|---------:|----------:|---------------:|------------:|--------------:|
 |   2016 |           6 |          0 |        0 |         6 |           6.25 |           0 |             0 |
 |   2017 |          70 |          0 |        0 |        70 |           2    |           0 |            14 |
-|   2018 |          90 |          0 |        2 |        90 |           1.31 |           2 |            29 |
-|   2019 |         104 |          0 |        6 |       104 |           2.19 |           2 |            36 |
+|   2018 |          91 |          0 |        2 |        91 |           1.29 |           2 |            29 |
+|   2019 |         106 |          0 |        7 |       106 |           2.2  |           2 |            36 |
 |   2020 |          67 |          0 |        1 |        67 |           2.66 |           0 |            27 |
 |   2021 |          91 |          0 |        0 |        91 |           3.87 |           2 |            45 |
-|   2022 |         197 |          0 |        0 |       197 |           3.2  |           6 |           142 |
-|   2023 |         329 |          0 |        0 |       329 |           3.21 |           9 |           275 |
-|   2024 |         160 |          0 |        0 |       160 |           3.86 |           1 |           121 |
-|   2025 |          18 |          0 |        0 |        18 |           3.6  |           0 |            15 |
+|   2022 |         198 |          0 |        0 |       198 |           3.19 |           6 |           144 |
+|   2023 |         330 |          0 |        0 |       330 |           3.16 |           9 |           275 |
+|   2024 |         161 |          0 |        0 |       161 |           3.86 |           1 |           121 |
+|   2025 |          19 |          0 |        0 |        19 |           3.98 |           0 |            15 |
 
-- time_source: {'feed': 1132}
-- location_source: {'feed_field': 631, 'none': 299, 'text': 202}
-- scope: {'multi_region': 379, 'unspecified': 299, 'regional': 232, 'global': 222}
-- top time_flags: {'posts:1': 1076, 'text_onset_earlier': 224, 'mini_review': 97, 'global_from_title': 56, 'text_window_differs': 44, 'text_onset_later': 37, 'posts:2': 26, 'global_from_text': 23, 'removed_from_feed': 14, 'no_end': 9}
+- time_source: {'feed': 1139}
+- location_source: {'feed_field': 634, 'none': 302, 'text': 203}
+- scope: {'multi_region': 379, 'unspecified': 302, 'regional': 232, 'global': 226}
+- top time_flags: {'posts:1': 1081, 'text_onset_earlier': 223, 'mini_review': 97, 'global_from_title': 58, 'text_window_differs': 44, 'text_onset_later': 38, 'posts:2': 26, 'global_from_text': 23, 'removed_from_feed': 15, 'no_end': 10}
 
 #### `gcp_status_feed`
 
@@ -216,17 +216,17 @@
 |   2017 |          70 |          0 |        0 |        10 |           2    |           0 |            14 |
 |   2018 |          96 |          0 |        2 |        17 |           1.2  |           2 |            29 |
 |   2019 |         144 |          0 |        7 |        64 |           2.79 |           2 |            41 |
-|   2020 |         149 |          0 |        1 |       105 |           1.67 |           0 |            55 |
+|   2020 |         149 |          0 |        1 |       106 |           1.67 |           0 |            55 |
 |   2021 |         145 |          0 |        0 |        96 |           2.62 |           2 |            82 |
-|   2022 |         204 |          0 |        0 |       112 |           3.18 |           6 |           148 |
-|   2023 |         339 |          0 |        0 |       151 |           3.11 |           9 |           282 |
-|   2024 |         162 |          0 |        0 |        84 |           3.87 |           1 |           122 |
+|   2022 |         210 |          0 |        0 |       119 |           3.08 |           6 |           152 |
+|   2023 |         351 |          0 |        0 |       165 |           2.94 |           9 |           290 |
+|   2024 |         164 |          0 |        0 |        86 |           3.91 |           1 |           123 |
 |   2025 |          19 |          0 |        0 |         7 |           3.98 |           0 |            15 |
 
-- time_source: {'feed': 1334}
-- location_source: {'feed_field': 650, 'none': 403, 'text': 281}
-- scope: {'unspecified': 403, 'multi_region': 399, 'regional': 298, 'global': 234}
-- top time_flags: {'text_onset_earlier': 253, 'mini_review': 102, 'global_from_title': 61, 'text_window_differs': 44, 'text_onset_later': 40, 'global_from_text': 28, 'linked_to:zall/20003': 26, 'removed_from_feed': 18, 'linked_to:zall/20009': 17, 'linked_to:8DhiwfKvD987f5tJrj1G': 11}
+- time_source: {'feed': 1354}
+- location_source: {'feed_field': 664, 'none': 408, 'text': 282}
+- scope: {'unspecified': 408, 'multi_region': 406, 'regional': 303, 'global': 237}
+- top time_flags: {'text_onset_earlier': 260, 'mini_review': 102, 'global_from_title': 61, 'text_window_differs': 44, 'text_onset_later': 40, 'global_from_text': 28, 'linked_to:zall/20003': 26, 'removed_from_feed': 18, 'linked_to:zall/20009': 17, 'review_elsewhere': 13}
 
 
 ## Known incidents (official times)
@@ -328,12 +328,12 @@
 
 |    |   year | provider   |   published |   aws_events |   aws_health_dashboard |   aws_status_feed |   azure_dashboard |   azure_dashboard_cells |   azure_incidents |   azure_pir_history |   azure_status_history |   gcp_events |   gcp_status_feed |
 |---:|-------:|:-----------|------------:|-------------:|-----------------------:|------------------:|------------------:|------------------------:|------------------:|--------------------:|-----------------------:|-------------:|------------------:|
-|  0 |   2018 | aws        |         140 |          101 |                      0 |               141 |                 0 |                       0 |                 0 |                   0 |                      0 |            0 |                 0 |
+|  0 |   2018 | aws        |         140 |          107 |                      0 |               141 |                 0 |                       0 |                 0 |                   0 |                      0 |            0 |                 0 |
 |  1 |   2018 | azure      |         119 |            0 |                      0 |                 0 |                93 |                     371 |               103 |                   0 |                     89 |            0 |                 0 |
-|  2 |   2018 | gcp        |         130 |            0 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |           90 |                96 |
-|  3 |   2019 | aws        |         122 |           86 |                      0 |               122 |                 0 |                       0 |                 0 |                   0 |                      0 |            0 |                 0 |
-|  4 |   2019 | azure      |          78 |            0 |                      0 |                 0 |                67 |                     217 |                78 |                   4 |                     63 |            0 |                 0 |
-|  5 |   2019 | gcp        |         161 |            0 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |          104 |               144 |
-|  6 |   2020 | aws        |         118 |           94 |                      0 |               123 |                 0 |                       0 |                 0 |                   0 |                      0 |            0 |                 0 |
+|  2 |   2018 | gcp        |         130 |            0 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |           91 |                96 |
+|  3 |   2019 | aws        |         122 |           93 |                      0 |               122 |                 0 |                       0 |                 0 |                   0 |                      0 |            0 |                 0 |
+|  4 |   2019 | azure      |          78 |            0 |                      0 |                 0 |                67 |                     217 |                77 |                   4 |                     63 |            0 |                 0 |
+|  5 |   2019 | gcp        |         161 |            0 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |          106 |               144 |
+|  6 |   2020 | aws        |         118 |          100 |                      0 |               123 |                 0 |                       0 |                 0 |                   0 |                      0 |            0 |                 0 |
 |  7 |   2020 | azure      |          14 |            0 |                      0 |                 0 |                37 |                     174 |                46 |                  37 |                     14 |            0 |                 0 |
 |  8 |   2020 | gcp        |         151 |            0 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |           67 |               149 |
