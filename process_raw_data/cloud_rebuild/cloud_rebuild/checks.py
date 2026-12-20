@@ -95,7 +95,11 @@ def known_incidents(sources: dict[str, pd.DataFrame]) -> str:
             if cand.empty:
                 rows.append({"incident": k.name, "source": name, "match": "none"})
                 continue
-            best = cand.assign(d=(start[cand.index] - k.start_utc).abs()).sort_values("d").iloc[0]
+            # Closest on start and end together; on ties prefer a service named in the known incident.
+            words = {w.lower() for w in str(k.name).replace("/", " ").split() if len(w) > 2}
+            named = cand["service_name"].str.lower().map(lambda s: any(w in s for w in words))
+            d = (start[cand.index] - k.start_utc).abs() + (end[cand.index] - k.end_utc).abs()
+            best = cand.assign(d=d, named=~named).sort_values(["d", "named"]).iloc[0]
             rows.append({
                 "incident": k.name, "source": name, "match": best["incident_id"][:40],
                 "start_diff_min": round((best["start_time"] - k.start_utc).total_seconds() / 60) if pd.notna(best["start_time"]) else None,

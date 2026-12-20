@@ -182,3 +182,30 @@ def test_post_date_flags_are_kept():
     inc = {"first_seen": ts("2018-12-04"), "last_seen": ts("2018-12-04"), "n_snapshots": 1, "tids": set(),
            "titles": ["X"], "item": d, "versions": []}
     assert "post_month_mismatch" in ash.build_rows([inc]).iloc[0]["time_flags"]
+
+
+def _run(seq):
+    parsed = {name: _items(name) for _, name in seq}
+    incs = ash.absorb_notices(ash.merge_same_window(ash.link_versions([(ts(t), n) for t, n in seq], parsed)))
+    return ash.build_rows(incs)
+
+
+def test_s5_superseded_notice_merged_into_target():
+    # 2018-01-15 04:00: "Multiple Azure Service - West US" ("Communications will be posted in a separate,
+    # updated message") next to the real "Multiple Azure Services - West US"
+    df = _run([("2018-01-15 04:00:01", "s5_20180115T040001.html")])
+    assert list(df["title"]) == ["Multiple Azure Services - West US"]
+    r = df.iloc[0]
+    assert "merged_notice" in r["time_flags"] and "Superseded notice: Multiple Azure Service - West US" in r["description"]
+    # 2018-11-28: SQL pointer ("further updates ... under tracking ID R6Y4-7WG") -> Storage - West US 2
+    df = _run([("2018-11-28 06:00:01", "s5_20181128T060001.html"), ("2018-11-28 15:00:01", "s5_20181128T150001.html")])
+    stor = df[df["title"].str.startswith("Storage - West US 2")]
+    assert len(stor) == 1 and not df["title"].str.contains("Azure SQL Connectivity").any()
+    assert stor.iloc[0]["first_seen"] == ts("2018-11-28 06:00:01")
+
+
+def test_s5_unresolvable_notice_flagged():
+    # ML Studio (2018-10-24) points to the portal; no other post of that date shares words/regions
+    df = _run([("2018-10-25 00:00:01", "b1_20181025T000001.html")])
+    r = df.iloc[0]
+    assert "superseded_notice" in r["time_flags"] and r["scope"] == "unspecified"

@@ -29,20 +29,32 @@ scripts/node4.sh pytest -q
    distinct version with its first/last snapshot time. Parse distinct versions only.
 2. **sources**: one module per source turns documents into incidents in the common
    schema (`schema.py`).
-3. **checks**: schema validation, invariants, known incidents with official times,
-   comparison with the published files.
+3. **checks** (`checks.py`): schema validation, coverage and quality per year, known incidents
+   with official times (`tests/known_incidents.csv`), comparison with the published files ->
+   `output/checks_report.md`.
+4. **outputs** (`outputs.py`): the release files in `output/release/` (see `RELEASE_README.md`).
+
+Full run (about 20 min on node4):
+
+```sh
+scripts/node4.sh python -m cloud_rebuild inventory aws_status_feed aws_health_dashboard \
+  gcp_status_feed azure_status_history azure_pir_history azure_dashboard checks outputs
+```
 
 ## Sources and output files
 
-Sources that are not comparable go to separate files. All files share the schema.
+Each source writes `output/<source>.parquet` and `output/<source>.notes.md` (rules, coverage,
+limitations). The release combines comparable sources: AWS feed + Health Dashboard ->
+`aws_incidents`, Azure history snapshots + history pulls -> `azure_status_posts`. All files share
+the schema.
 
 | `source` | Provider | Input | Notes |
 |---|---|---|---|
 | `aws_status_feed` | AWS | snapshot `json-feed.html` | Old Service Health Dashboard, 2017 - 2022 |
 | `aws_health_dashboard` | AWS | AWS pulls | New dashboard, 2022 - 2025 |
 | `azure_status_history` | Azure | snapshot `history.html` | All incidents posted on the public history page |
-| `azure_pir_history` | Azure | Azure API pulls | Mainly incidents with a post-incident review |
-| `azure_dashboard` | Azure | snapshot `status-dashboard.html` | Reconstructed from status icons, hourly precision |
+| `azure_pir_history` | Azure | Azure status-history API pulls (Nov 2024, May 2025) | Same posts as the history page, minus posts Azure removed before the pulls |
+| `azure_dashboard` | Azure | snapshot `status-dashboard.html` | Outages reconstructed from status icons (1 h polling until Nov 2020, 3 h after); `azure_dashboard_cells` = per service |
 | `gcp_status_feed` | GCP | snapshot `json-feed.html` (+ GCP pull for locations) | |
 
 ## Schema rules

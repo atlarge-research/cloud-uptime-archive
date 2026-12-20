@@ -1,0 +1,23 @@
+<div class="col-sm-11 incident-history-item">
+                            <button class="row incident-history-header" type="button" data-toggle="collapse" data-target="#incident-history-collapse-PKJ8-TTZ" aria-expanded="false" aria-controls="incident-history-collapse-PKJ8-TTZ">
+                                <span class="hide-text">01/13/2022</span>
+                                <div class="col-md-8 incident-history-title">
+                                    Azure Data Factory V2 - West Europe - Mitigated
+                                </div>
+                                <div class="col-md-3 incident-history-tracking-id">
+                                    Tracking ID: PKJ8-TTZ
+                                </div>
+                                <div class="col-md-1 incident-history-chevron">
+                                    <span class="chevron-down"></span>
+                                    <span class="chevron-up"></span>
+                                </div>
+                            </button>
+                            <div class="row">
+                                <div class="collapse incident-history-collapse" id="incident-history-collapse-PKJ8-TTZ">
+                                    <div class="card-body">
+                                        <p><strong>Summary of Impact:</strong> Between 10:10 UTC on 13 Jan 2022 and 20:00 UTC on 14 Jan 2022, a subset of customers may have experienced issues, timeouts, or failures for some service management operations for services leveraging Azure Resource Manager (ARM). This could have also included issues with operations attempted to manage resources or resource groups. This could have resulted in a downstream impact on other Azure services that rely on Azure Resource Manager.</p><p><br></p><p><strong>Preliminary Root Cause:</strong> We have identified a change to backend role instances leveraged by Azure Resource Manager causing the timeouts and is root cause of the failure. </p><p><br></p><p><strong>Mitigation:</strong> We mitigated background job execution systems causing failures and performed a roll back of recent change following our safe deployment practices (SDP) to return ARM to a previous healthy state, mitigating the issue. The roll back took several hours to complete globally following our SDP process. </p><p><br></p><p><strong>Next Steps:</strong> We will also continue to investigate to establish the full root cause and prevent future occurrences. You can stay informed about Azure service issues, maintenance events, or advisories by creating custom service health alerts (<a href="&lt;a%20href=" <a class="wa-link-status">https://aka.ms/ash-videos</a>" class="wa-link-status"&gt;<a href="https://aka.ms/ash-videos" class="wa-link-status">https://aka.ms/ash-videos</a>" rel="noopener noreferrer" target="_blank"&gt;<a href="&lt;a%20href=" https: aka.ms ash-videos" class="wa-link-status">https://aka.ms/ash-videos</a>" class="wa-link-status"&gt;<a href="https://aka.ms/ash-videos" class="wa-link-status">https://aka.ms/ash-videos</a> for video tutorials and <a href="&lt;a%20href=" <a class="wa-link-status">https://aka.ms/ash-alerts</a>" class="wa-link-status"&gt;<a href="https://aka.ms/ash-alerts" class="wa-link-status">https://aka.ms/ash-alerts</a>" rel="noopener noreferrer" target="_blank"&gt;<a href="&lt;a%20href=" https: aka.ms ash-alerts" class="wa-link-status">https://aka.ms/ash-alerts</a>" class="wa-link-status"&gt;<a href="https://aka.ms/ash-alerts" class="wa-link-status">https://aka.ms/ash-alerts</a> for how-to documentation) and you will be notified via your preferred communication channel(s).</p><p><br></p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    

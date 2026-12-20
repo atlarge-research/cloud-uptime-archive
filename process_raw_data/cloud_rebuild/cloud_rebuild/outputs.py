@@ -7,9 +7,14 @@ comparable stay separate:
   public AWS posts (identical keys and times over their May 2022 - Apr 2023 overlap), so
   the old feed is used up to its end and the Health Dashboard pulls after that.
 - gcp_incidents.parquet: gcp_status_feed.
-- azure_status_history.parquet, azure_pir_history.parquet, azure_dashboard.parquet,
-  azure_dashboard_cells.parquet: different selection criteria and precision, kept apart.
+- azure_status_posts.parquet: azure_status_history + azure_pir_history. Both are the posts on
+  Azure's public status history (identical text, times and regions where they overlap); the
+  snapshots also hold posts Azure removed later, so their version is kept when both have it.
+- azure_dashboard.parquet, azure_dashboard_cells.parquet: reconstructed from status icons, with
+  polling precision, kept apart from the posts.
 """
+
+import shutil
 
 import pandas as pd
 
@@ -29,13 +34,20 @@ def aws() -> pd.DataFrame:
     return pd.concat([feed, hd[~hd["incident_id"].isin(feed["incident_id"])]], ignore_index=True)
 
 
+def azure_posts() -> pd.DataFrame:
+    history = _read("azure_status_history")
+    pir = _read("azure_pir_history")
+    # Tracking-ID posts have the same incident_id (azure:<tracking id>) in both.
+    return pd.concat([history, pir[~pir["incident_id"].isin(history["incident_id"])]], ignore_index=True)
+
+
 def run() -> None:
-    RELEASE.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(RELEASE, ignore_errors=True)
+    RELEASE.mkdir(parents=True)
     files = {
         "aws_incidents": aws(),
         "gcp_incidents": _read("gcp_status_feed"),
-        "azure_status_history": _read("azure_status_history"),
-        "azure_pir_history": _read("azure_pir_history"),
+        "azure_status_posts": azure_posts(),
         "azure_dashboard": _read("azure_dashboard"),
         "azure_dashboard_cells": _read("azure_dashboard_cells"),
     }
@@ -46,3 +58,4 @@ def run() -> None:
         df.to_parquet(RELEASE / f"{name}.parquet", index=False)
         years = df["start_time"].fillna(df["first_seen"]).dt.year.value_counts().sort_index()
         print(f"{name}: {len(df)} rows; " + ", ".join(f"{int(y)}:{n}" for y, n in years.items()))
+    shutil.copy(config.OUTPUT.parent / "RELEASE_README.md", RELEASE / "README.md")

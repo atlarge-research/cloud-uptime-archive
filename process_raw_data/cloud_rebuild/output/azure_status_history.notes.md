@@ -8,13 +8,26 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
   generic status page or the dashboard served under history.html; 8 snapshots), 1 genuinely empty
   history section (1 snapshot), 0 absent. Invalid snapshots are unavailable observations: they
   neither end nor link posts.
-- Old site (azure.microsoft.com) 2017-11-22 - 2020-04-21: posts of roughly the last 90 days. New site
-  (azure.status.microsoft) 2024-07-16 - 2025-04-30: post-incident reviews. No history.html snapshots
-  between 2020-04-21 and 2024-07 (see azure_pir_history / azure_dashboard).
+- Old site (azure.microsoft.com) 2017-11-22 - 2020-04-21 15:00: the page lists posts of roughly the
+  last 90 days, so the first snapshot also brings posts back to Oct 2017. New site
+  (azure.status.microsoft) 2024-07-09 18:00 - 2025-04-30; again ~90 days, so 2024 rows start
+  2024-04-19 (QS3K-BPZ) and 2024 is a partial year. No history.html snapshots from 2020-04-21 15:00 to
+  2024-07-09 18:00 (see azure_pir_history / azure_dashboard).
 - Two layouts (old `h2` month + `div.small-1` day + `div.small-11`; new `div.incident-history-item`
   with MM/DD/YYYY date and its own tracking-ID element). Tracking IDs ("(Tracking ID DMP0-HT8)") are
   split off titles and never end up in a location.
-- 201 incidents. By start year: 2017: 13, 2018: 88, 2019: 62, 2020: 14, 2024: 12, 2025: 5, no start: 7.
+- 199 incidents. By start year: 2017: 13, 2018: 88, 2019: 62, 2020: 14, 2024: 12, 2025: 5, no start: 5.
+  (The checks report counts by start-or-first_seen year; the notes count by start year.)
+
+## Two eras in one file - do not compare their counts
+- 2017-11 - 2020-04: Azure posted (almost) everything on the status page, small single-service
+  incidents included (2018: 88 incidents, about half of them RCAs).
+- 2024-04 - 2025-04: the page carries broadly communicated incidents with a post-incident review
+  (12 + 5). Azure moved most incidents to Service Health (not archived) from about 2019/2020 on:
+  status-page posts per year drop from ~90 (2018) to 37 (2020), 24 (2022), 13 (2023) (see
+  azure_pir_history, the same posting stream).
+- Per-year counts in this file reflect Azure's posting policy, not reliability; 2018 vs 2024 is not a
+  trend. Empty regions mean "not stated", not global.
 
 ## Rules
 - Versions of a post are linked over the valid snapshots: same tracking ID; else same post date +
@@ -25,6 +38,12 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
   needs the same normalised title and overlapping windows. Never across different tracking IDs. An
   unrelated replacement on the same date is a new incident (e.g. 2018-10-24 "Azure Machine Learning
   Studio Web Service" is no longer absorbed by "Networking in West US").
+- Pointer / superseded notices without an impact time ("Communications will be posted in a separate,
+  updated message", "further updates ... under tracking ID R6Y4-7WG", "This communication has now been
+  closed") are merged into the post they point to (tracking ID named, else the only same-date post
+  sharing a title region or word; text kept as "Superseded notice: ...", flag `merged_notice` on the
+  target, 2 cases: 2018-01-15 West US, 2018-11-28 SQL -> Storage West US 2); otherwise flagged
+  `superseded_notice` with scope unspecified (2: 2018-10-24 ML Studio, 2019-01-05 North Europe).
 - Then incidents are merged (group-level union: at most one tracking ID per group) when their final
   texts give the same start and either one replaced the other within 2 days without being shown
   together, or the ends agree and one was re-posted within 30 days / under the same title, or the
@@ -43,7 +62,8 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
   `multiple_windows`, plus `disjoint_windows` if there is a gap), later windows of the same section
   within 72 h (`extended_window` / `disjoint_windows`), an explicit end after a start-only sentence in
   the same paragraph ("fully restored at 17:39 UTC", "full mitigation was not until ...",
-  `end_from_restore_phrase`).
+  `end_from_restore_phrase`), or "At HH:MM <zone> ... reverted to normal / was mitigated" anywhere in
+  the section (0MMR-5V0: "At 16:50 CST the traffic conditions reverted to normal state").
 - A date written on one endpoint stays with it; the other endpoint takes it, and an end clock before
   the start then means the next day (`end_date_inferred`, or `crosses_midnight` when the only date is
   written after the end). Missing years come from the other endpoint with a Dec -> Jan rollover only
@@ -54,11 +74,17 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
   compatible window (start within 1 h) supplies the missing end (`end_from_earlier_version`) or both
   (`times_from_earlier_version`); title and body stay those of the final version.
 - Regions: gazetteer (public, Gov, China, Germany sovereign + variants, "Australia East/Southeast",
-  "West and South India") on the final title (location_source=title); the impact paragraph instead
-  when it names regions and does not contain the title's (a correction; `title_region_corrected_by_text`,
-  e.g. Service Bus 2018-10-08: title "East US", text "East US 2 and West US"); title + text when the
+  "West and South India"; "East US metro locations" are edge metros, not regions) on the final title
+  (location_source=title); an explicit list in the text ("impacted customers in the following US
+  regions: ...") when the title names none or a subset (`regions_from_text_list`, e.g. 1LG8-1X0: 9 US
+  regions); the impact paragraph instead when it names regions, does not contain the title's and
+  states an impact (a correction; `title_region_corrected_by_text`, e.g. Service Bus 2018-10-08: title
+  "East US", text "East US 2 and West US"; a pointer notice is no correction); title + text when the
   title gives a count or says multiple regions (`regions_extended_from_text`); else the impact
-  paragraph (text), else earlier titles. scope: explicit wording first; "all/the Azure China
+  paragraph (text), else earlier titles. Regions the text says were not impacted are dropped
+  (`region_negated_in_text`, 2018-04-15: "customers using ARM in Australia East were not impacted").
+  A title region with a body that names none and speaks of all/multiple regions or "globally" is
+  flagged `title_body_inconsistent` (PKJ8-TTZ, in azure_pir_history). scope: explicit wording first; "all/the Azure China
   (Government) regions" = multi_region (`cloud_wide`, no codes invented for unnamed regions), not
   global; "worldwide"/"globally"/"across all regions" = global; else multi_region if > 1 region,
   regional if one region in a title, otherwise unspecified. Post-date problems from the page
@@ -66,13 +92,16 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
 - service_id/service_name are empty: the titles have no reliable service field.
 
 ## Quality
-- 7 incidents without start (5 posts without any time, e.g. "This communication has now been
-  closed"; 2 Azure China posts with plain "CST"); 1 more without end.
+- 5 incidents without start (3 posts without any time, 2 of them `superseded_notice`; 2 Azure China
+  posts with plain "CST").
 - Flags: approximate 18, converted_tz 10, year_inferred 7, multiple_windows 6, disjoint_windows 6,
-  cloud_wide 6, extended_window 5, merged_reposts 5, title_region_corrected_by_text 2,
-  end_from_restore_phrase 1, regions_extended_from_text 1, date_from_post 1.
-- location_source: title 96, text 19, none 86. scope: regional 85, multi_region 37, global 2,
-  unspecified 77.
+  cloud_wide 6, extended_window 5, merged_reposts 5, merged_notice 2, superseded_notice 2,
+  regions_from_text_list 2, end_from_restore_phrase 2, title_region_corrected_by_text 1,
+  region_negated_in_text 1, regions_extended_from_text 1, date_from_post 1.
+- location_source: title 94, text 19, none 86. scope: regional 83, multi_region 38, global 2,
+  unspecified 76. scope comes from the wording: some multi_region rows name 0 or 1 region
+  ("multiple regions"), some unspecified rows name one region in the text only.
+- Twin posts by Azure itself (one event posted twice) stay two rows (see azure_pir_history).
 - Deterministic: identical output with PYTHONHASHSEED=1 and 2.
 - Not merged, for manual confirmation: 2018-05-30 "App Service - Portal Experience" (21:46 - 22:50) and
   the 2018-05-31 RCA "App Service - Service Management Issues" (21:14 - 22:50 on 05-30): same symptoms

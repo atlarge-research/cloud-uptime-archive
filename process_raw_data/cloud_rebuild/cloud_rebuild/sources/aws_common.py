@@ -11,6 +11,7 @@ import html
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 # --------------------------------------------------------------------------- regions
 
@@ -109,6 +110,35 @@ def final_account(updates: list) -> str:
     return updates[-1][2] if updates else ""
 
 
+INFO_TITLE_RE = re.compile(r"\b(?:further|additional|more) information\b|\bupdate (?:on|regarding)\b|"
+                           r"\bpost-event summary\b", re.I)
+
+
+def is_informational(title: str, updates: list) -> bool:
+    """A single-update post without its own impact window that describes an event of an
+    earlier day or only points to more information ("Further information regarding DNS resolution": "On October 22, 2019, we
+    detected and then mitigated a DDoS ...", posted Oct 24)."""
+    if len(updates) != 1:
+        return False
+    t, off, text = updates[0]
+    if any(rx.search(text) for rx in RANGE_RES):
+        return False  # states its own impact window: a (retroactive) incident report
+    if INFO_RE.search(text) or INFO_TITLE_RE.search(title or ""):
+        return True
+    m = PAST_EVENT_RE.match(text)
+    if m:
+        local = (t + timedelta(hours=off)).date()
+        year = int(m.group("y")) if m.group("y") else local.year
+        try:
+            d = date(year, MONTHS[m.group("mon").lower().rstrip(".")], int(m.group("d")))
+        except ValueError:
+            return False
+        if d > local and not m.group("y"):
+            d = date(year - 1, d.month, d.day)
+        return d < local
+    return False
+
+
 def locate(primary: str, extra: set, final_text: str, raw: str, earlier: list[str] = ()) -> dict:
     """Location fields from the posting key's region (primary), regions from other structured
     fields (extra, e.g. impacted services) and region codes / scope statements in the final
@@ -187,6 +217,8 @@ def _point(p: str) -> str:
     )
 
 
+PAST_EVENT_RE = re.compile(
+    rf"\s*On\s+(?:[A-Z][a-z]+day,?\s+)?(?P<mon>{_MON})\.?\s+(?P<d>\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(?P<y>\d{{4}}))?,?\s")
 RANGE_RES = [
     re.compile(rf"\b[Bb]etween\s+{_point('a')}\s*,?\s+(?:and|to|until)\s+{_point('b')}"),
     re.compile(rf"\b[Ff]rom\s+{_point('a')}\s*,?\s+(?:to|until|through)\s+{_point('b')}"),
@@ -293,6 +325,14 @@ def resolve_nearest(pt: Point, ref: datetime, offset: float) -> datetime | None:
 
 # --------------------------------------------------------------------------- start / end from text
 
+PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
+def pacific_valid(offset: float, t: datetime) -> bool:
+    """True if the US Pacific offset (-8 PST / -7 PDT) is the one in force at UTC time t."""
+    return t.astimezone(PACIFIC).utcoffset() == timedelta(hours=offset)
+
+
 # A text time this much later than the update that contains it is still taken as the same
 # day (AWS update stamps and the times in the text are written by hand).
 TEXT_TOLERANCE = timedelta(minutes=15)
@@ -371,6 +411,22 @@ def _range(m: re.Match, ref: datetime, default_offset: float, flags: list) -> tu
     if a.meridiem is None or b.meridiem is None:
         flags.append("meridiem_unknown")
         return None
+    r = _resolve_range(a, b, ref, off_a, off_b)
+    if r is None:
+        return None
+    # A Pacific abbreviation that is wrong for the date ("PDT" in February) while the
+    # update's own zone is right: use the update's zone.
+    if (a.offset is not None or b.offset is not None) and off_b in (-8, -7) and not pacific_valid(off_b, r[1]):
+        if default_offset != off_b and pacific_valid(default_offset, r[1]):
+            r2 = _resolve_range(a, b, ref, default_offset if off_a == off_b else off_a, default_offset)
+            if r2 is not None:
+                flags.append("zone_corrected")
+                return r2
+        flags.append("zone_mismatch")
+    return r
+
+
+def _resolve_range(a: Point, b: Point, ref: datetime, off_a: float, off_b: float) -> tuple | None:
     if b.has_date:
         end = _dated(b, ref, off_b)
     elif a.has_date:
@@ -381,8 +437,10 @@ def _range(m: re.Match, ref: datetime, default_offset: float, flags: list) -> tu
             end += timedelta(days=1)
     else:
         end = resolve_before(b, ref, off_b, TEXT_TOLERANCE)
+    if end is None:
+        return None
     start = _dated(a, end, off_a) if a.has_date else resolve_before(a, end, off_a)
-    if start is None or end is None:
+    if start is None:
         return None
     return start, end
 
@@ -423,6 +481,12 @@ def evidence(text: str, ref: datetime, default_offset: float) -> Evidence:
                                       maxsplit=1)[0]
             off = pt.offset if pt.offset is not None else default_offset
             t = resolve_before(pt, ref, off, TEXT_TOLERANCE)
+            if t is not None and pt.offset in (-8, -7) and not pacific_valid(off, t):
+                if default_offset != off and pacific_valid(default_offset, t):
+                    t = resolve_before(pt, ref, default_offset, TEXT_TOLERANCE)
+                    ev.flags.append("zone_corrected")
+                else:
+                    ev.flags.append("zone_mismatch")
             if t is None:
                 continue
             onset = (ONSET_PRE_RE.search(pre) or (FROM_PRE_RE.search(pre) and FROM_POST_RE.search(post))) \

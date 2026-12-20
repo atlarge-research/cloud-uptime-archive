@@ -13,6 +13,7 @@ See output/gcp_status_feed.notes.md.
 
 import json
 from collections import defaultdict
+from difflib import SequenceMatcher
 from concurrent.futures import ProcessPoolExecutor
 
 import pandas as pd
@@ -30,6 +31,10 @@ WINDOW_DAYS = 300
 TEXT_WINDOW_TOLERANCE = pd.Timedelta(minutes=30)
 # Flag created_vs_first_update when 'created' and the first update time differ by more than this.
 CLOCK_TOLERANCE = pd.Timedelta(hours=1)
+# possible_duplicate_of: same service_name, title similarity, start window, touching gap.
+DUP_TITLE_SIMILARITY = 0.9
+DUP_START_WINDOW = pd.Timedelta(hours=24)
+DUP_TOUCH = pd.Timedelta(hours=1)
 
 
 def _scan(sha: str) -> list[tuple]:
@@ -148,6 +153,14 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         if tw_diff > TEXT_WINDOW_TOLERANCE:
             flags.append("text_window_differs")
 
+    # Onset stated in the text ('beginning at <date> HH:MM <zone>'): diagnostic only.
+    onset = gc.text_onset(rec)
+    if onset and pd.notna(start):
+        if onset[0] < start - TEXT_WINDOW_TOLERANCE:
+            flags.append("text_onset_earlier")
+        elif onset[0] > start + TEXT_WINDOW_TOLERANCE:
+            flags.append("text_onset_later")
+
     title = gc.plain_text(rec.get("external_desc") or "")
     desc = gc.description(rec)
 
@@ -203,6 +216,9 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "_text_raw": tw[3] if tw else "",
         "_text_diff": tw_diff,
         "_merged_into": gc.merged_into(rec),
+        "_onset": onset[0] if onset else pd.NaT,
+        "_onset_raw": onset[1] if onset else "",
+        "_links": gc.linked_incidents(rec),
     }
 
 
@@ -221,7 +237,7 @@ def build(vers: pd.DataFrame, scans: list[list[tuple]], records: dict, link: dic
     alias = {old: new for new, old in link.items()}
     last_snapshot = vers["last_seen"].max()
     rows = [build_row(k, records[k], obs[k], pull_locs, alias.get(k), last_snapshot) for k in obs]
-    return drop_merged(pd.DataFrame(rows), link)
+    return flag_relations(drop_merged(pd.DataFrame(rows), link), link)
 
 
 def drop_merged(df: pd.DataFrame, link: dict) -> pd.DataFrame:
@@ -276,6 +292,57 @@ def build_from_docs(docs: list[tuple], pull_locs: dict | None = None) -> pd.Data
     return schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
 
 
+def _add_flag(df: pd.DataFrame, i, flag: str) -> None:
+    f = df.at[i, "time_flags"]
+    if flag not in f.split(";"):
+        df.at[i, "time_flags"] = ";".join(filter(None, [f, flag]))
+
+
+def flag_relations(df: pd.DataFrame, link: dict) -> pd.DataFrame:
+    """Rows are kept; relations are added as flags.
+
+    - linked_to:<id>: the text names another incident of this output by its status-page URL.
+    - possible_duplicate_of:<id>: on the later of two rows that share a product (service_name
+      split on '; '), have title similarity (difflib ratio, lower case) > DUP_TITLE_SIMILARITY,
+      start within DUP_START_WINDOW, and overlap or touch (next start <= previous end +
+      DUP_TOUCH; a missing end counts as the start).
+    """
+    df = df.copy()
+    ids = set(df["incident_id"])
+    n_link = n_missing = 0
+    for i, (key, links) in enumerate(zip(df["incident_id"], df["_links"])):
+        for t in links or []:
+            t = link.get(t, t)
+            if t == key:
+                continue
+            if t in ids:
+                _add_flag(df, df.index[i], f"linked_to:{t}")
+                n_link += 1
+            else:
+                n_missing += 1
+    pairs = []
+    d = df[df["start_time"].notna()].assign(
+        tnorm=df["title"].str.lower().str.strip(), endx=pd.to_datetime(df["end_time"], utc=True).fillna(pd.to_datetime(df["start_time"], utc=True)),
+        prods=df["service_name"].map(lambda n: frozenset(p.strip() for p in n.split(";") if p.strip())),
+    ).sort_values(["start_time", "incident_id"])
+    rows = list(d.itertuples())
+    for a_i, a in enumerate(rows):
+        for b in rows[a_i + 1:]:
+            if b.start_time - a.start_time > DUP_START_WINDOW:
+                break
+            if not (a.prods & b.prods):  # no product in common
+                continue
+            if b.start_time - a.endx > DUP_TOUCH:  # neither overlapping nor touching
+                continue
+            if SequenceMatcher(None, a.tnorm, b.tnorm).ratio() > DUP_TITLE_SIMILARITY:
+                pairs.append((b.Index, a.incident_id))
+    for i, other in pairs:
+        _add_flag(df, i, f"possible_duplicate_of:{other}")
+    print(f"linked_to flags: {n_link} (links to incidents not in the output: {n_missing}); "
+          f"possible_duplicate_of flags: {len(pairs)}")
+    return df
+
+
 def text_window_stats(df: pd.DataFrame) -> None:
     """Print how often the impact window stated in the text differs from the feed begin/end."""
     y = df["start_time"].dt.year
@@ -285,6 +352,20 @@ def text_window_stats(df: pd.DataFrame) -> None:
                       "differs_>30min": differs.groupby(y).sum()}).fillna(0).astype(int).sort_index()
     print("text window per year:\n" + t.to_string())
     print("text window form: " + str(df.loc[has, "_text_form"].value_counts().to_dict()))
+    on = df["_onset"].notna()
+    early = df["time_flags"].str.contains("text_onset_earlier")
+    late = df["time_flags"].str.contains("text_onset_later")
+    d = (df["start_time"] - df["_onset"])
+    t2 = pd.DataFrame({"rows": y.value_counts(), "onset_stated": on.groupby(y).sum(),
+                       "earlier_>30min": early.groupby(y).sum(), "earlier_>3h": (d > pd.Timedelta(hours=3)).groupby(y).sum(),
+                       "earlier_>24h": (d > pd.Timedelta(hours=24)).groupby(y).sum(),
+                       "later_>30min": late.groupby(y).sum()}).fillna(0).astype(int).sort_index()
+    print("text onset per year:\n" + t2.to_string())
+    print("onset - begin, rows with an onset: " + str((-d[on]).describe().to_dict()))
+    for _, r in df[early].assign(_d=d).sort_values("_d", ascending=False).head(5).iterrows():
+        print(f"  earlier: {r.incident_id} begin {r.start_time:%Y-%m-%d %H:%M} onset {r._onset:%Y-%m-%d %H:%M} | {r._onset_raw[:90]}")
+    for _, r in df[late].assign(_d=d).sort_values("_d").head(8).iterrows():
+        print(f"  later: {r.incident_id} begin {r.start_time:%Y-%m-%d %H:%M} onset {r._onset:%Y-%m-%d %H:%M} | {r._onset_raw[:90]}")
     top = df[differs].sort_values("_text_diff", ascending=False).head(10)
     print("largest text-window differences:")
     fmt = lambda t: "NaT" if pd.isna(t) else f"{t:%Y-%m-%d %H:%M}"

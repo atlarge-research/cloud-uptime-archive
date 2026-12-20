@@ -91,6 +91,8 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
     last = updates[-1][0] if updates else None
     tt = ac.times_from_updates(updates)
     start, end, src, flags = ac.finish_times(tt, first, last)
+    if ac.is_informational(str(ev.get("summary") or (log[-1].get("summary") if log else "") or ""), updates):
+        flags.append("informational_post")
 
     impacted = ev.get("impacted_services") or {}
     if impacted:

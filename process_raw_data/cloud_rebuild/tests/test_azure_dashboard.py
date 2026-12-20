@@ -141,12 +141,17 @@ def test_outage_grouping_rules():
     # two banners shown: AAD, Key Vault -> b2 (b2m names them); SQL Database named by both -> ambiguous;
     # Backup named by neither, no region match -> ambiguous
     o2 = out[out["_rule"] == 2].iloc[0]
-    assert set(o2["service_name"].split(";")) == {"Azure Active Directory", "Key Vault"}
+    # SQL Database (ambiguous: named by both banners) starts in the same snapshot as Key Vault and shares
+    # its West Europe column -> joined to that outage
+    assert set(o2["service_name"].split(";")) == {"Azure Active Directory", "Key Vault", "SQL Database"}
+    assert "joined_ambiguous_cells" in o2["time_flags"]
     assert o2["scope"] == "regional" and o2["regions"] == "westeurope"
     r3 = out[out["_rule"] == 3]
-    assert set(r3["service_name"]) == {"SQL Database", "Backup"}
+    assert set(r3["service_name"]) == {"Backup"}
     assert all("banner_ambiguous" in f for f in r3["time_flags"])
-    assert len(out) == 4
+    # the West Europe storage banner b3 was a candidate of the ambiguous cells: not a banner-only event
+    assert (out["_rule"] == 4).sum() == 0
+    assert len(out) == 3
 
 
 def test_banner_threads_link_versions():
@@ -177,6 +182,7 @@ def pipeline(seq):
     ivs = ad.build_intervals(snaps, states)
     incs = ad.group_incidents(ivs)
     btl = [(t, banners[s], states[s]) for t, s in snaps if s in states]
+    incs = ad.split_by_banner_regions(incs, btl)
     cells = ad.build_rows(incs, btl)
     outages = ad.group_outages(cells, btl)
     assert schema.validate(schema.conform(cells)) == [] and schema.validate(schema.conform(outages)) == []
@@ -284,3 +290,53 @@ def test_s8_validation_never_time_matches_conflicting_tracking_ids():
     # no tracking ID on the record: a time overlap without shared words is only a candidate
     anon = {**known, "_tracking_id": "", "title": "Storage outage"}
     assert av.match(anon, d)[0] in ("time_only", "none")
+
+
+def test_r_b1_ambiguous_cells_join_the_region_outage():
+    # 2018-10-16 France Central: at 15:00 two France Central banners -> 10 cells ambiguous; at 16:00 the
+    # banner outage. One outage for the event.
+    cells, out = pipeline([("2018-10-16 14:00:01", "r2_20181016T140001"), ("2018-10-16 15:00:01", "r2_20181016T150001"),
+                           ("2018-10-16 16:00:02", "r2_20181016T160002"), ("2018-10-16 17:00:01", "r2_20181016T140001")])
+    fc = out[out["regions"] == "francecentral"]
+    assert len(fc) == 1 and fc.iloc[0]["_rule"] == 2
+    assert "joined_ambiguous_cells" in fc.iloc[0]["time_flags"]
+    assert fc.iloc[0]["title"].startswith("Azure Service Availability")
+    assert (out["_rule"] == 3).sum() == 0
+
+
+def test_r_b1_unattributed_same_start_shared_region_grouped():
+    def r(service, cols, start):
+        return {"service_name": service, "_cols": cols, "_codes": [], "start_time": ts(start),
+                "end_time": ts(start) + pd.Timedelta(hours=2), "_cands": {}, "incident_id": service}
+    left = ad.join_unattributed([r("A", ["West US"], "2018-01-01 01:00"), r("B", ["West US"], "2018-01-01 01:00"),
+                                 r("C", ["East US"], "2018-01-01 01:00"), r("D", ["West US"], "2018-01-01 02:00")], [])
+    assert sorted(sorted(x["service_name"] for x in g) for g in left) == [["A", "B"], ["C"], ["D"]]
+
+
+def test_r_s2_banner_only_event():
+    # 2022-02-21 15:00: Brazil South banner, no status icon changed
+    cells, out = pipeline([("2022-02-21 12:00:01", "r2_20220221T120001"), ("2022-02-21 15:00:01", "r2_20220221T150001"),
+                           ("2022-02-21 18:00:01", "r2_20220221T180001")])
+    assert len(cells) == 0 and len(out) == 1
+    r = out.iloc[0]
+    assert "banner_only" in r["time_flags"] and r["regions"] == "brazilsouth" and r["location_source"] == "title"
+    assert (r["start_time"], r["end_time"]) == (ts("2022-02-21 15:00:01"), ts("2022-02-21 18:00:01"))
+    assert r["service_name"] == "" and r["_rule"] == 4
+
+
+def test_r_s2_banner_without_region_has_location_none():
+    b = {"level": "Warning", "title": "Azure Portal - Connectivity Issues", "tracking_id": "", "text": "Starting at 09:00 UTC"}
+    cells = ad.build_rows([], [])
+    out = ad.group_outages(cells, [(ts("2022-06-14 06:00"), [], frozenset()), (ts("2022-06-14 09:00"), [b], frozenset()),
+                                   (ts("2022-06-14 12:00"), [], frozenset())])
+    r = out.iloc[0]
+    assert (r["regions"], r["location_source"], r["scope"]) == ("", "none", "unspecified")
+
+
+def test_r_s3_clouds_and_banner_regions_split():
+    # 2020-04-22: Managed Database services in UK South (public) and China North (China): two outages
+    cells, out = pipeline([("2020-04-22 13:00:01", "r2_20200422T130001"), ("2020-04-22 14:00:01", "r2_20200422T140001"),
+                           ("2020-04-22 15:00:01", "r2_20200422T150001")])
+    assert sorted(out["regions"]) == ["chinanorth", "uksouth"]
+    assert not (cells["regions"].str.contains("uksouth") & cells["regions"].str.contains("chinanorth")).any()
+    assert ad.cloud_of("chinanorth") == "china" and ad.cloud_of("US Gov Non-Regional") == "gov" and ad.cloud_of("uksouth") == "public"

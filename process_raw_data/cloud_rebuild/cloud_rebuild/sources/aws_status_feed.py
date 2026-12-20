@@ -79,6 +79,8 @@ def anchor_updates(date_utc: datetime, stamps: list[str]) -> tuple[list[tuple[da
                     flags.append("update_clock_small_backstep")
         if prev is not None and t < prev:
             flags.append("updates_out_of_order")
+        if off in (-8, -7) and not ac.pacific_valid(off, t):
+            flags.append("stamp_zone_mismatch")  # e.g. "PST" on a summer date; kept as written
         out.append((t, off))
         prev = t
     return out, list(dict.fromkeys(flags))
@@ -165,6 +167,12 @@ def load_entries() -> pd.DataFrame:
 
 MERGE_WINDOW = timedelta(minutes=30)
 FOLLOW_UP_WINDOW = timedelta(days=14)
+# Posts stay in the feed's archive for 370-400 days after their first update (all 316
+# incidents that left before the cuts below). On 2022-04-26 the archive was cut (381
+# incidents left in the same snapshot) and the feed ends on 2023-04-26.
+RETENTION = timedelta(days=365)
+ARCHIVE_CUT = pd.Timestamp("2022-04-26", tz="UTC")
+REMOVAL_MARGIN = timedelta(days=7)
 
 
 def _norm(text: str) -> str:
@@ -244,6 +252,8 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
             flags.append("merged_entries_with_different_date")
         if r.post_no:
             flags.append("split_from_multi_post_entry")
+        if ac.is_informational(p["post_title"] or ac.strip_html(r.summary), p["updates"]):
+            flags.append("informational_post")
         tt = ac.times_from_updates(p["updates"])
         start, end, src, tflags = ac.finish_times(tt, p["first_update"], p["last_update"])
         m = re.search(r"\(([^()]*)\)\s*$", r.service_name)
@@ -262,11 +272,23 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
         }
         (follow_ups if is_follow_up(p) else rows).append(row)
     df = pd.DataFrame(rows)
+    flag_removed(df, posts["last_seen"].max())
     attached, dropped = attach_follow_ups(df, follow_ups)
     if stats is not None:
         stats.update(follow_ups_attached=attached, follow_ups_dropped=dropped)
     assert df["incident_id"].is_unique
     return df.sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+
+
+def flag_removed(df: pd.DataFrame, feed_end: pd.Timestamp) -> None:
+    """removed_from_feed: the incident left the feed more than 7 days before it would normally
+    (first update + 365 days, the 2022-04-26 archive cut, or the end of the snapshots)."""
+    expected = (pd.to_datetime(df["first_notification"], utc=True) + RETENTION).clip(upper=feed_end)
+    before_cut = pd.to_datetime(df["first_notification"], utc=True) < ARCHIVE_CUT
+    expected = expected.where(~before_cut, expected.clip(upper=ARCHIVE_CUT))
+    removed = pd.to_datetime(df["last_seen"], utc=True) < expected - REMOVAL_MARGIN
+    df.loc[removed, "time_flags"] = [";".join(x for x in (f, "removed_from_feed") if x)
+                                     for f in df.loc[removed, "time_flags"]]
 
 
 def attach_follow_ups(df: pd.DataFrame, follow_ups: list[dict]) -> tuple[list[str], list[str]]:

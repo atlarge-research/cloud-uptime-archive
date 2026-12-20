@@ -102,8 +102,11 @@ def build_rows(best: pd.DataFrame) -> pd.DataFrame:
     for r in best.itertuples():
         summary = ac.impact_summary(r.text)
         tf = ac.time_fields(r.text, r.post_date if pd.notna(r.post_date) else None)
-        lf = ac.location_fields(r.title, summary)
+        lf = ac.location_fields(r.title, summary, (), r.text, tf["start_time"] is not None)
         flags = [f for f in tf["time_flags"].split(";") if f] + lf.pop("location_flags") + list(r.date_flags)
+        if ac.is_pointer_notice(r.text, tf["start_time"] is not None):
+            flags.append("superseded_notice")
+            lf["scope"] = "unspecified"
         if pd.isna(r.post_date):
             flags.append("no_post_date")
         rows.append({

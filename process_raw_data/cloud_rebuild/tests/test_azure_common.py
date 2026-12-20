@@ -207,3 +207,43 @@ def test_s4_all_china_regions_is_multi_region_not_regional():
     lf = ac.location_fields(it.title, ac.impact_summary(it.text))
     assert lf["scope"] == "multi_region" and "cloud_wide" in lf["location_flags"]
     assert lf["regions"] == "chinanorth3"  # no codes invented for the unnamed China regions
+
+
+# ---- data review (S4, S6) ----
+
+def _lf(it):
+    tf = _tf(it)
+    return ac.location_fields(it.title, ac.impact_summary(it.text), (), it.text, tf["start_time"] is not None)
+
+
+def test_s4_explicit_region_list_wins():
+    lf = _lf(_post(FXP / "1LG8-1X0.html"))
+    assert lf["regions"].split(";") == ["centralus", "eastus", "eastus2", "northcentralus", "southcentralus",
+                                        "westcentralus", "westus", "westus2", "westus3"]
+    assert lf["scope"] == "multi_region" and "regions_from_text_list" in lf["location_flags"]
+
+
+def test_s4_metro_location_is_not_a_region():
+    assert _lf(_post(FXP / "0TYG-DPG.html"))["regions"] == ""
+
+
+def test_s4_negated_region_removed():
+    lf = _lf(_post(FXH / "s4_australia_rca.html"))
+    assert lf["regions"] == "australiasoutheast" and "region_negated_in_text" in lf["location_flags"]
+
+
+def test_s4_pointer_notice_does_not_correct_title():
+    it = _post(FXH / "s5_20181128T060001.html", "Azure SQL Connectivity")
+    assert _lf(it)["regions"] == "westus2"
+
+
+def test_s4_title_body_inconsistency_flagged():
+    lf = _lf(_post(FXP / "PKJ8-TTZ.html"))
+    assert lf["regions"] == "westeurope" and "title_body_inconsistent" in lf["location_flags"]
+
+
+def test_s6_at_time_reverted_to_normal_is_the_end():
+    tf = _tf(_post(FXP / "0MMR-5V0.html"))
+    # 12:30 and 16:50 China Standard Time
+    assert (tf["start_time"], tf["end_time"]) == (T(2024, 10, 22, 4, 30), T(2024, 10, 22, 8, 50))
+    assert "end_from_restore_phrase" in tf["time_flags"] and "no_end_in_text" not in tf["time_flags"]

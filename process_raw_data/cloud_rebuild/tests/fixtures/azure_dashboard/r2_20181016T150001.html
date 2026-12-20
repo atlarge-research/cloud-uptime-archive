@@ -1,0 +1,855 @@
+<html class="en en-us" lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta http-equiv="X-UA-Compatible" content="IE=edge">
+ <title>Azure status</title>
+ <!--[if lt IE 9]>
+ <script src="//azurecomcdn.azureedge.net/cvt-49976c6aa95c5947d3a750de8477cf5161cd4475375c2e6c4bbf739d9b53884c/scripts/sundog/lib/jquery-1.11.3.min.js"></script>
+ <script src="//azurecomcdn.azureedge.net/cvt-49976c6aa95c5947d3a750de8477cf5161cd4475375c2e6c4bbf739d9b53884c/scripts/sundog/lib/respond.min.js"></script>
+ <script src="//azurecomcdn.azureedge.net/cvt-49976c6aa95c5947d3a750de8477cf5161cd4475375c2e6c4bbf739d9b53884c/dest/bundles/header.js" crossorigin="anonymous" onerror="cdnfallback()"></script>
+ <![endif]-->
+ <!--[if gte IE 9]><!-->
+ <!--<![endif]-->
+ </head>
+<body id="top">
+<div class="onyx-variation" data-name="sso-killswitch" data-active="control" data-cohorts="null">
+</div><div class="header-container">
+</div>
+ <main class="wa-container" data-tag-area="content" id="main" data-tag-group="body" tabindex="-1">
+ <div class="section section-slate03 section-size1 hide-for-large">
+ <div class="row column">
+ <p>Displaying mobile view <a data-event="area-globalinfrastructure-services-switched-viewmode" href="?view=desktop" id="desktopSwitch">Desktop view</a></p>
+ </div>
+ </div>
+<div class="section section-size2 section-palette06 status">
+ <div class="row">
+ <div class="column medium-6">
+ <h1>Azure status</h1>
+ <p class="updated-time">Last updated 11 seconds ago</p>
+ </div>
+ <div class="column medium-2">
+ <a class="button button-small button-tertiary svg-button" target="_blank" href="//azurecomcdn.azureedge.net/en-us/status/feed/"></a>
+ </div>
+ </div>
+</div>
+<div class="section section-size3 section-slate09">
+ <div class="row">
+ <div class="column medium-10">
+ <p class="text-heading4">Get a personalized view of the health of your Azure services</p>
+ <a class="arrowLink" href="https://portal.azure.com/#blade/Microsoft_Azure_Health/AzureHealthBrowseBlade">Go to your personalized dashboard</a>
+ <div class="row row-size2 column status-alert">
+ <p class="text-semibold">
+ <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+ Azure Service Availability
+ </p>
+ <p>
+ An investigation for Azure services in France Central is underway. More information will be provided as it becomes available.
+ </p>
+ </div>
+ <div class="row row-size2 column status-alert">
+ <p class="text-semibold">
+ <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+ Multiple Services - France Central
+ </p>
+ <p>
+ Engineers are investigating alerts for Storage and Virtual Machines in France Central. More updates will be provided shortly
+ </p>
+ </div>
+ </div>
+ <div class="column medium-2">
+ <a class="arrowLink text-heading4" href="/en-us/status/history/">Status history</a>
+ </div>
+ </div>
+ <div class="row row-size1">
+ <div class="column medium-10">
+ </div>
+ </div>
+</div>
+<div class="section section-size2 status status-information">
+ <div class="row">
+ <div class="column small-3">
+ <label for="refresh" class="refresh-label">Refresh every</label>
+ </div>
+ <div class="column small-9">
+ <ul class="legend">
+ <li>
+ <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+ Good
+ </li>
+ <li>
+ <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+ Warning
+ </li>
+ <li>
+ <span class="icon status-icon " data-label="Error"></span>
+ <span class="hide-text">Error</span>
+ Error
+ </li>
+ <li>
+ <span class="icon status-icon " data-label="Information"></span>
+ <span class="hide-text">Information</span>
+ Information
+ </li>
+ </ul>
+ </div>
+ </div>
+ <div class="row row-size2 column status-content">
+ <div class="zones-tabs">
+ <ul role="tablist">
+ <li role="presentation" class="zone" data-zone-name="americas">
+ <a role="tab" aria-selected="true" href="#">Americas</a>
+ </li>
+ <li role="presentation" class="zone impacted" data-zone-name="europe">
+ <a role="tab" aria-selected="true" href="#">Europe</a>
+ </li>
+ <li role="presentation" class="zone" data-zone-name="asia">
+ <a role="tab" aria-selected="true" href="#">Asia Pacific</a>
+ </li>
+ <li role="presentation" class="zone" data-zone-name="azure-government">
+ <a role="tab" aria-selected="true" href="#">Azure Government</a>
+ </li>
+ <li role="presentation" class="zone" data-zone-name="middle-east-africa">
+ <a role="tab" aria-selected="true" href="#">Middle East and Africa</a>
+ </li>
+ </ul>
+ </div>
+ <table data-zone-name="americas" class="status-table fixed-status-header">
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th><span>East US</span></th>
+ <th><span>East US 2</span></th>
+ <th><span>Central US</span></th>
+ <th><span>North Central US</span></th>
+ <th><span>South Central US</span></th>
+ <th><span>West Central US</span></th>
+ <th><span>West US</span></th>
+ <th><span>West US 2</span></th>
+ <th><span>Canada East</span></th>
+ <th><span>Canada Central</span></th>
+ <th><span>Brazil South</span></th>
+ </tr>
+ </table>
+ <table data-zone-name="europe" class="status-table fixed-status-header">
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th><span>North Europe</span></th>
+ <th><span>West Europe</span></th>
+ <th><span>France Central</span></th>
+ <th><span>France South</span></th>
+ <th><span>UK West</span></th>
+ <th><span>UK South</span></th>
+ <th><span>Germany Non-Regional</span></th>
+ <th><span>Germany Central</span></th>
+ <th><span>Germany Northeast</span></th>
+ </tr>
+ </table>
+ <table data-zone-name="asia" class="status-table fixed-status-header">
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th><span>Southeast Asia</span></th>
+ <th><span>East Asia</span></th>
+ <th><span>Australia East</span></th>
+ <th><span>Australia Southeast</span></th>
+ <th><span>Australia Central</span></th>
+ <th><span>Australia Central 2</span></th>
+ <th><span>Central India</span></th>
+ <th><span>West India</span></th>
+ <th><span>South India</span></th>
+ <th><span>Japan East</span></th>
+ <th><span>Japan West</span></th>
+ <th><span>Korea Central</span></th>
+ <th><span>Korea South</span></th>
+ </tr>
+ </table>
+ <table data-zone-name="azure-government" class="status-table fixed-status-header">
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th><span>US Gov Non-Regional</span></th>
+ <th><span>US Gov Virginia</span></th>
+ <th><span>US Gov Iowa</span></th>
+ <th><span>US Gov Arizona</span></th>
+ <th><span>US Gov Texas</span></th>
+ <th><span>US DoD East</span></th>
+ <th><span>US DoD Central</span></th>
+ </tr>
+ </table>
+ <table data-zone-name="middle-east-africa" class="status-table fixed-status-header">
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ </tr>
+ </table>
+ <table data-zone-name="americas" class="status-table region-status-table default">
+ <thead>
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th>
+ <span>East US</span>
+ </th>
+ <th>
+ <span>East US 2</span>
+ </th>
+ <th>
+ <span>Central US</span>
+ </th>
+ <th>
+ <span>North Central US</span>
+ </th>
+ <th>
+ <span>South Central US</span>
+ </th>
+ <th>
+ <span>West Central US</span>
+ </th>
+ <th>
+ <span>West US</span>
+ </th>
+ <th>
+ <span>West US 2</span>
+ </th>
+ <th>
+ <span>Canada East</span>
+ </th>
+ <th>
+ <span>Canada Central</span>
+ </th>
+ <th>
+ <span>Brazil South</span>
+ </th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td>
+ Virtual Machines
+ </td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ </tbody>
+ <caption>
+ <p>*Non-Regional services are ones where there is no dependency on a specific Azure region</p>
+ <p><a href="https://blogs.msdn.microsoft.com/vsoservice/" class="arrowLink">**View the Azure DevOps LSI status by geography</a></p>
+ </caption>
+ </table>
+ <table data-zone-name="europe" class="status-table region-status-table ">
+ <thead>
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th>
+ <span>North Europe</span>
+ </th>
+ <th>
+ <span>West Europe</span>
+ </th>
+ <th>
+ <span>France Central</span>
+ </th>
+ <th>
+ <span>France South</span>
+ </th>
+ <th>
+ <span>UK West</span>
+ </th>
+ <th>
+ <span>UK South</span>
+ </th>
+ <th>
+ <span>Germany Non-Regional</span>
+ </th>
+ <th>
+ <span>Germany Central</span>
+ </th>
+ <th>
+ <span>Germany Northeast</span>
+ </th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr class="status-incident">
+ <td colspan="17">Impacted services</td>
+ </tr>
+ <tr>
+ <td>
+ <span>App Service</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr class="capability-row">
+ <td>
+ <span>Web Apps</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr class="capability-row">
+ <td>
+ <span>Mobile Apps</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr class="capability-row">
+ <td>
+ <span>API Apps</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr>
+ <td>
+ <span>Azure Backup</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr>
+ <td>
+ <span>Key Vault</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr>
+ <td>
+ <span>Azure Site Recovery</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr>
+ <td>
+ <span>Azure SQL Database</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr>
+ <td>
+ <span>Storage</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr>
+ <td>
+ <span>Virtual Machines</span>
+ </td>
+ <td class="status-cell">
+ <span class="hide-text">Blank</span>
+ </td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon " data-label="Warning"></span>
+ <span class="hide-text">Warning</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ <tr class="capability-row">
+ <td>
+ SAP HANA on Azure Large Instances
+ </td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ </tr>
+ </tbody>
+ <caption>
+ <p>*Non-Regional services are ones where there is no dependency on a specific Azure region</p>
+ <p><a href="https://blogs.msdn.microsoft.com/vsoservice/" class="arrowLink">**View the Azure DevOps LSI status by geography</a></p>
+ </caption>
+ </table>
+ <table data-zone-name="asia" class="status-table region-status-table ">
+ <thead>
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th>
+ <span>Southeast Asia</span>
+ </th>
+ <th>
+ <span>East Asia</span>
+ </th>
+ <th>
+ <span>Australia East</span>
+ </th>
+ <th>
+ <span>Australia Southeast</span>
+ </th>
+ <th>
+ <span>Australia Central</span>
+ </th>
+ <th>
+ <span>Australia Central 2</span>
+ </th>
+ <th>
+ <span>Central India</span>
+ </th>
+ <th>
+ <span>West India</span>
+ </th>
+ <th>
+ <span>South India</span>
+ </th>
+ <th>
+ <span>Japan East</span>
+ </th>
+ <th>
+ <span>Japan West</span>
+ </th>
+ <th>
+ <span>Korea Central</span>
+ </th>
+ <th>
+ <span>Korea South</span>
+ </th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td>
+ Virtual Machines
+ </td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ </tbody>
+ <caption>
+ <p>*Non-Regional services are ones where there is no dependency on a specific Azure region</p>
+ <p><a href="https://blogs.msdn.microsoft.com/vsoservice/" class="arrowLink">**View the Azure DevOps LSI status by geography</a></p>
+ </caption>
+ </table>
+ <table data-zone-name="azure-government" class="status-table region-status-table ">
+ <thead>
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ <th>
+ <span>US Gov Non-Regional</span>
+ <span>*</span>
+ </th>
+ <th>
+ <span>US Gov Virginia</span>
+ </th>
+ <th>
+ <span>US Gov Iowa</span>
+ </th>
+ <th>
+ <span>US Gov Arizona</span>
+ </th>
+ <th>
+ <span>US Gov Texas</span>
+ </th>
+ <th>
+ <span>US DoD East</span>
+ </th>
+ <th>
+ <span>US DoD Central</span>
+ </th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td>
+ Virtual Machines
+ </td>
+ <td><span class="hide-text">Blank</span></td>
+ <td><span class="hide-text">Blank</span></td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ <td class="status-cell"> <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+</td>
+ </tr>
+ </tbody>
+ <caption>
+ <p>*Non-Regional services are ones where there is no dependency on a specific Azure region</p>
+ <p><a href="https://blogs.msdn.microsoft.com/vsoservice/" class="arrowLink">**View the Azure DevOps LSI status by geography</a></p>
+ </caption>
+ </table>
+ <table data-zone-name="middle-east-africa" class="status-table region-status-table ">
+ <thead>
+ <tr class="status-table-head">
+ <th><span>Products and services</span></th>
+ <th><span>Non-Regional*</span></th>
+ </tr>
+ </thead>
+ <tbody>
+ <tr>
+ <td>
+ Azure DNS
+ </td>
+ <td class="status-cell">
+ <span class="icon status-icon icon-palette05" data-label="Good"></span>
+ <span class="hide-text">Good</span>
+ </td>
+ </tr>
+ </tbody>
+ <caption>
+ <p>*Non-Regional services are ones where there is no dependency on a specific Azure region</p>
+ <p><a href="https://blogs.msdn.microsoft.com/vsoservice/" class="arrowLink">**View the Azure DevOps LSI status by geography</a></p>
+ </caption>
+ </table>
+ </div>
+</div>
+ </main>
+</body>
+</html>

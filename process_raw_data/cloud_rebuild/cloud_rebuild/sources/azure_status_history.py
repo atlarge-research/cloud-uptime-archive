@@ -30,6 +30,10 @@ texts give the same start time and
   two titles, e.g. "Metrics Missing - Germany" / "Virtual Machines - Metrics Unavailable", shown together),
 and the merged group carries at most one tracking ID (and one end time, except via a quick re-post).
 
+Pointer notices without an impact time ("Communications will be posted in a separate, updated
+message") are merged into the post they point to (tracking ID named, else the only same-date post
+sharing a title region/word) or flagged ``superseded_notice`` with scope unspecified.
+
 Final title/text = the latest snapshot containing the incident; first_seen/last_seen = first/last
 snapshot containing it. Start/end come from the impact section of the final text; if that cannot give
 both bounds, a compatible earlier version of the same post that does supplies the missing bound
@@ -279,6 +283,44 @@ def merge_same_window(incs: list[dict]) -> list[dict]:
     return out
 
 
+def absorb_notices(incs: list[dict]) -> list[dict]:
+    """Pointer / superseded notices (no impact time; "Communications will be posted in a separate,
+    updated message", "further updates will be provided under tracking ID R6Y4-7WG", "This
+    communication has now been closed"): merged into the post they point to when it is identifiable -
+    the tracking ID they name, else the only other post of the same post date sharing a title region
+    or title word; otherwise kept and flagged ``superseded_notice`` (scope unspecified)."""
+    def notice(inc):
+        it = inc["item"]
+        return ac.is_pointer_notice(it["text"], ac.time_fields(it["text"], it["post_date"])["start_time"] is not None)
+
+    keep, notices = [], []
+    for inc in incs:
+        (notices if notice(inc) else keep).append(inc)
+    by_tid = {t: inc for inc in keep for t in inc["tids"]}
+    for n in notices:
+        it = n["item"]
+        target = None
+        m = ac.POINTER_TID_RE.search(it["text"])
+        if m and m.group(1).upper() in by_tid:
+            target = by_tid[m.group(1).upper()]
+        else:
+            regs = {c for c, _ in ac.find_regions(it["title"])}
+            words = _tokens(it["title"])
+            cands = [k for k in keep if k["item"]["post_date"] == it["post_date"] and
+                     (regs & {c for c, _ in ac.find_regions(k["item"]["title"])} or words & _tokens(k["item"]["title"]))]
+            if len(cands) == 1:
+                target = cands[0]
+        if target is None:
+            n["superseded"] = True
+            keep.append(n)
+            continue
+        target.setdefault("notices", []).append(f"{it['title']}: {it['text']}")
+        target["first_seen"] = min(target["first_seen"], n["first_seen"])
+        target["n_snapshots"] += n["n_snapshots"]
+        target["titles"] = list(dict.fromkeys(target["titles"] + n["titles"]))
+    return sorted(keep, key=lambda i: (i["first_seen"], i["item"]["title"]))
+
+
 def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:80]
 
@@ -313,7 +355,12 @@ def build_rows(incs: list[dict], source: str = SOURCE) -> pd.DataFrame:
         tf = ac.time_fields(it["text"], it["post_date"])
         tf, fill = fill_from_earlier(tf, inc["versions"])
         others = [t for t in reversed(inc["titles"]) if t != it["title"]]
-        lf = ac.location_fields(it["title"], summary, others)
+        lf = ac.location_fields(it["title"], summary, others, it["text"], tf["start_time"] is not None)
+        if inc.get("superseded"):
+            lf["scope"] = "unspecified"
+            flags_extra.append("superseded_notice")
+        if inc.get("notices"):
+            flags_extra.append("merged_notice")
         flags = ([f for f in tf["time_flags"].split(";") if f] + fill + lf.pop("location_flags")
                  + it.get("date_flags", []) + flags_extra)
         if tf["start_time"] is not None and tf["end_time"] is not None:
@@ -321,6 +368,8 @@ def build_rows(incs: list[dict], source: str = SOURCE) -> pd.DataFrame:
         desc = it["text"]
         if inc.get("copies"):
             desc += "\n\nAlso posted as: " + " | ".join(inc["copies"])
+        for nt in inc.get("notices", []):
+            desc += "\n\nSuperseded notice: " + nt
         base = tid or f"{it['post_date']}:{_slug(ac.title_key(it['title']))}"
         rows.append({
             "provider": "azure",
@@ -363,7 +412,7 @@ def run() -> pd.DataFrame:
     snap_st = m["sha1"].map(status)
     print(f"{SOURCE}: {len(v)} versions: " + ", ".join(f"{k} {int(n)}" for k, n in st.value_counts().items())
           + f"; snapshots: " + ", ".join(f"{k} {int(n)}" for k, n in snap_st.value_counts().items()))
-    incs = merge_same_window(link_versions(list(zip(m["snapshot_time"], m["sha1"])), parsed))
+    incs = absorb_notices(merge_same_window(link_versions(list(zip(m["snapshot_time"], m["sha1"])), parsed)))
     df = build_rows(incs)
     extra = df[[c for c in df.columns if c.startswith("_")]]
     out = schema.conform(df)

@@ -289,19 +289,54 @@ def global_assertion(title: str, desc: str) -> str:
     return ""
 
 
+# GCP multi-region locations named in text ('US multi-region', 'EU multi-regions',
+# 'Multi-region/US', 'multi-region: eu'). 'us-central' (old App Engine name) is not mapped.
+MULTI_TEXT_RE = re.compile(
+    r"\b(?P<a>US|EU|Europe|Asia)\s+multi[- ]?regions?\b"
+    r"|\bmulti[- ]?regions?\s*[/:]\s*(?P<b>US|EU|Europe|Asia)\b", re.I)
+MULTI_CODES = {"us": "us", "eu": "eu", "europe": "europe", "asia": "asia"}
+
+
+def text_multi_regions(text: str) -> tuple[list[str], list[str]]:
+    codes, raw = set(), []
+    for m in MULTI_TEXT_RE.finditer(text or ""):
+        codes.add(MULTI_CODES[(m["a"] or m["b"]).lower()])
+        if m.group(0) not in raw:
+            raw.append(m.group(0))
+    return sorted(codes), raw
+
+
+def impacted_locations(text: str, need_impact: bool = True) -> tuple[list[str], list[str], bool]:
+    """impacted_regions plus multi-region names; returns (codes, raw, has_multi)."""
+    regions, raw = impacted_regions(text, need_impact)
+    multi, mraw = set(), []
+    prev_ok = False
+    for c in clauses(text):
+        mc, mr = text_multi_regions(c)
+        ok = impacted_clause(c, need_impact) if not _LIST_RE.fullmatch(c) else prev_ok
+        if mc and ok:
+            multi.update(mc)
+            mraw += [x for x in mr if x not in mraw]
+        if not _LIST_RE.fullmatch(c):
+            prev_ok = ok
+    return sorted(set(regions) | multi), raw + mraw, bool(multi)
+
+
 def text_location(title: str, desc: str) -> dict:
-    """Rule 3: known GCP region codes named in text that states impact.
+    """Rule 3: known GCP region codes and multi-regions ('US multi-region' -> us) named in
+    text that states impact.
 
     Title regions are used if there are any (negated title clauses excluded), else regions from
     impact clauses in the updates. Scope: regional (one region) or multi_region (several).
     Global scope is decided separately (``global_assertion``).
     """
-    regions, raw = impacted_regions(title, need_impact=False)
+    regions, raw, multi = impacted_locations(title, need_impact=False)
     if not regions:
-        regions, raw = impacted_regions(desc)
+        regions, raw, multi = impacted_locations(desc)
     if regions:
+        scope = "multi_region" if multi or len(regions) > 1 else "regional"
         return {"regions": ";".join(regions), "location_raw": "; ".join(raw),
-                "scope": "regional" if len(regions) == 1 else "multi_region", "location_source": "text"}
+                "scope": scope, "location_source": "text"}
     return {"regions": "", "location_raw": "", "scope": "unspecified", "location_source": "none"}
 
 
@@ -492,3 +527,36 @@ def merged_into(rec: dict) -> str | None:
                 if m:
                     return m.group(1)
     return None
+
+
+
+# --- Onset stated in the text: "beginning at|on [weekday,] <date> [at] HH:MM <zone>" ------
+_ONSET_RE = re.compile(
+    rf"\b(?:beginning|starting)\s+(?:(?:at|on|from)\s+)?{_WEEKDAY}(?P<date>{_DATE}),?\s+(?:at\s+)?(?P<t>{_HM})"
+    rf"\s*(?P<z>{_ZONE})(?![A-Za-z])", re.I)
+
+
+def text_onset(rec: dict):
+    """(onset_utc, raw) from the newest update that states 'beginning at/on <date> HH:MM <zone>'
+    (first such phrase in that update), else None. Phrases without a date or zone are skipped."""
+    for u in reversed(updates_of(rec)):
+        t = plain_text(u.get("text", ""))
+        for m in _ONSET_RE.finditer(t):
+            ts = _ts(m["date"], m["t"], _zone(m["z"]))
+            if pd.notna(ts):
+                return ts, m.group(0)
+    return None
+
+
+# --- Links to other incidents in the text ---------------------------------------------
+LINK_RE = re.compile(r"status\.cloud\.google\.com/incidents?/([A-Za-z0-9]{20}|[a-z0-9-]+/\d+)(?![\w/])")
+
+
+def linked_incidents(rec: dict) -> list[str]:
+    """Incident keys named by status-page URLs in the title or updates (in order, no repeats)."""
+    out = []
+    for t in [rec.get("external_desc") or ""] + [u.get("text", "") for u in updates_of(rec)]:
+        for m in LINK_RE.finditer(t):
+            if m.group(1) not in out:
+                out.append(m.group(1))
+    return out

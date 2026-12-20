@@ -3,8 +3,9 @@
 Source: snapshot `json-feed.html` of status.cloud.google.com, 2150 distinct versions
 (Nov 2017 - 26 Apr 2025). Code: `cloud_rebuild/sources/gcp_status_feed.py`, `gcp_common.py`.
 Comparison: `python -m cloud_rebuild.sources.gcp_compare <dir with 20xx_fixed_infra_cloud.parquet>`.
-Tests: `tests/test_gcp_status_feed.py` (52 tests). Fixtures are 7 trimmed real versions plus
-`final_records.json`, which holds the real final records of 11 incidents named in the code review.
+Tests: `tests/test_gcp_status_feed.py` (61 tests). Fixtures are 7 trimmed real versions plus
+`final_records.json` and `final_records_2.json`, which hold the real final records of 22 incidents
+named in the code and data reviews.
 
 ## What the feed looks like
 - A rolling window: each version holds the incidents that began in the last ~365 days
@@ -64,7 +65,11 @@ Tests: `tests/test_gcp_status_feed.py` (52 tests). Fixtures are 7 trimmed real v
 
      A clause that is only a list of regions ("* asia-east2") takes the status of the clause
      before it. Title clauses only need to pass the negation check.
-     1 region -> regional, >1 -> multi_region.
+     Multi-region names in the same kind of clause are mapped: "US multi-region", "EU
+     multi-regions", "Asia multi-region", "Multi-region/US", "multi-region: eu" -> `us` / `eu` /
+     `asia` (`Europe` -> `europe`). Any multi-region gives scope multi_region (17 rows). Not mapped:
+     "us-central" (old App Engine name, ambiguous) and "the US region" (not stated as a multi-region).
+     Otherwise 1 region -> regional, >1 -> multi_region.
   4. Else regions="", location_source=`none`, scope=`unspecified`.
   5. **Global scope** is decided separately and overrides 1-4 (regions are kept):
      - a title starting `Global:` (flag `global_from_title`, 61 rows), or
@@ -73,7 +78,21 @@ Tests: `tests/test_gcp_status_feed.py` (52 tests). Fixtures are 7 trimmed real v
        Not when the clause is negated or partial ("some", "a few", "certain", "subset").
        The bare word "global" is never used (it is often a product name: "Global Load Balancer",
        the Cloud Logging "global region").
-- Impact window stated in the text (diagnostic only; feed start/end are kept). See below.
+- Impact window and onset stated in the text: diagnostic only; feed start/end are kept. See below.
+- **Relations between rows** (all rows are kept):
+  - `linked_to:<id>`: the title or an update names another incident of this output by its
+    status-page URL, e.g. old-format child posts "linked to a single Google incident ... please
+    visit .../incident/zall/20003". 201 flags on 198 rows, mostly 2019-2021. Era links are
+    resolved, and no link points outside the output.
+  - `possible_duplicate_of:<id>`: on the later of two rows that
+    - share a product (service_name split on `; `),
+    - have a title similarity > 0.9 (difflib ratio, lower case),
+    - start within 24 h, and
+    - overlap or touch (the later start is at most 1 h after the earlier end; a missing end
+      counts as the start).
+
+    20 rows. They include all 9 pairs named in the data review, e.g. wkgW3cQ2/VFJvYvv8
+    (gap 36 min) and LdVmYRCy/k8vzThdsK (product lists differ).
 - time_flags:
 
   | flag | rows | meaning |
@@ -87,6 +106,8 @@ Tests: `tests/test_gcp_status_feed.py` (52 tests). Fixtures are 7 trimmed real v
   | `created_vs_first_update` | 5 | `created` and the first update time differ by > 1 h |
   | `start_after_first_notice` | 3 | `begin` is later than the first update or first snapshot (google-stackdriver/19002 by 20 h, rjF86Fbo 20 min, 6sfxucMj 7 min). Not corrected. |
   | `text_window_differs` | 44 | see below |
+  | `text_onset_earlier` / `text_onset_later` | 253 / 40 | see below |
+  | `linked_to:<id>` / `possible_duplicate_of:<id>` | 198 / 20 rows | see relations above |
 
 ## Impact window stated in the text (flag only)
 Only incident-level windows with an explicit time zone are used:
@@ -148,22 +169,75 @@ Other examples:
 - zall/20013: feed 12:07-14:23 vs labelled 11:45-12:35 (flagged).
 - 18012: feed 19:17-19:55 vs report 19:17-19:49 (not flagged).
 
+## Onset stated in the text (flag only)
+GCP often sets `begin` to about the time it opened the incident, which is later than the onset
+it states in the updates. AWS start_time is the stated onset, so **GCP durations are often
+shorter and not directly comparable**.
+- Parsed: `beginning|starting [at|on|from] [weekday,] <date> [at] HH:MM <zone>`, taken from the
+  newest update that has one (the first such phrase in that update). A date and a zone are
+  required. Zones are handled as for windows.
+- `text_onset_earlier`: onset more than 30 min before begin.
+- `text_onset_later`: onset more than 30 min after begin. Some of these are typos (cloud-sql/17016
+  says 2016; bigquery/18025 says Jan 21 18:15 in a post made at Jan 21 00:06 PST), and some are
+  onsets of a later phase.
+
+| year | rows | onset stated | earlier > 30 min | earlier > 3 h | earlier > 24 h | later > 30 min |
+|---|---|---|---|---|---|---|
+| 2016 | 6 | 1 | 0 | 0 | 0 | 0 |
+| 2017 | 70 | 14 | 1 | 1 | 1 | 2 |
+| 2018 | 96 | 15 | 5 | 2 | 0 | 1 |
+| 2019 | 144 | 17 | 8 | 2 | 0 | 1 |
+| 2020 | 149 | 50 | 30 | 3 | 0 | 3 |
+| 2021 | 145 | 66 | 30 | 6 | 1 | 5 |
+| 2022 | 204 | 105 | 49 | 30 | 13 | 13 |
+| 2023 | 339 | 128 | 83 | 48 | 15 | 10 |
+| 2024 | 163 | 87 | 45 | 23 | 8 | 4 |
+| 2025 | 19 | 12 | 2 | 2 | 0 | 1 |
+| total | 1335 | 495 | 253 | 117 | 38 | 40 |
+
+Example: cloud-networking/20011 has begin 2020-12-15 10:01Z, while its text says "beginning at
+Monday, 2020-12-14 12:00 US/Pacific" (20:00Z, 14 h earlier).
+
 ## Coverage (rows by start year, after dropping 19 merged posts)
 | year | rows | feed_field | text | none | scope global / multi / regional / unspecified |
 |---|---|---|---|---|---|
 | 2016 | 6 (Nov-Dec only) | 0 | 0 | 6 | 0 / 0 / 0 / 6 |
-| 2017 | 70 | 0 | 15 | 55 | 1 / 6 / 8 / 55 |
-| 2018 | 96 | 0 | 28 | 68 | 0 / 5 / 23 / 68 |
-| 2019 | 144 | 0 | 40 | 104 | 3 / 10 / 27 / 104 |
-| 2020 | 149 | 0 | 62 | 87 | 9 / 6 / 47 / 87 |
-| 2021 | 145 | 0 | 91 | 54 | 19 / 27 / 45 / 54 |
+| 2017 | 70 | 0 | 15 | 55 | 1 / 7 / 7 / 55 |
+| 2018 | 96 | 0 | 29 | 67 | 0 / 6 / 23 / 67 |
+| 2019 | 144 | 0 | 43 | 101 | 3 / 13 / 27 / 101 |
+| 2020 | 149 | 0 | 63 | 86 | 9 / 7 / 47 / 86 |
+| 2021 | 145 | 0 | 97 | 48 | 19 / 34 / 44 / 48 |
 | 2022 | 204 | 159 | 24 | 21 | 64 / 68 / 51 / 21 |
 | 2023 | 339 | 318 | 8 | 13 | 79 / 173 / 74 / 13 |
-| 2024 | 163 | 155 | 1 | 7 | 53 / 80 / 23 / 7 |
+| 2024 | 163 | 155 | 2 | 6 | 53 / 81 / 23 / 6 |
 | 2025 | 19 (Jan-Mar) | 19 | 0 | 0 | 7 / 10 / 2 / 0 |
 
-Total 1335 (1354 feed incidents minus 19 merged posts). From 2021 on, snapshots are every ~6 h,
-so first_seen/last_seen are only accurate to 6 h.
+Total 1335 (1354 feed incidents minus 19 merged posts).
+
+How to read the counts:
+- **2025**: the archive runs to 2025-04-30, and snapshots continue at ~4/day to the end. The last
+  snapshot holds 12 / 5 / 2 / 0 incidents for Jan / Feb / Mar / Apr 2025. The last new incident
+  was created on 2025-03-30. GCP posted far fewer public incidents from 2025 on; the live feed in
+  Dec 2026 holds 8 in 365 days. This is not missing data.
+- **2023 peak (339)** comes from `severity=low` posts. GCP used `low` in 2016-2017 (15 rows), not
+  at all in 2018-2021, and again from 2022-05-06 (2022 Q2).
+
+  | | 2022 | 2023 | 2024 |
+  |---|---|---|---|
+  | medium+high | 86 | 71 | 72 |
+  | low | 118 | 268 | 91 |
+
+  For trends, filter `severity_raw in (medium, high)` or state that low posts start in 2022 Q2.
+  Same-event re-posts explain only ~13 rows of 2023.
+- **Months with no incident** (2020-05, 2021-04) are real gaps in posting, not pipeline losses.
+  No raw version holds a record beginning in those months. 2021-04 is the month of the
+  dashboard format switch (19/20 Apr).
+- **Scope jumps in 2022** (unspecified 70% in 2019 -> 10% in 2022 -> 4% in 2023) because the
+  feed location fields exist only from 2022-03-25. This is a change in the source, not in outages.
+- **Rows are not outages**: old-format multi-product outages are several rows (one per product,
+  often flagged `linked_to`), while new-format ones are one row.
+- **Precision**: first_seen/last_seen are accurate to about 1 h until 2020-11. After that,
+  snapshots dropped from hourly to ~4/day, so they are accurate to about 6 h.
 Text-region changes from the review fix (9 incidents), for example:
 - google-stackdriver/21002 loses us-central1 ("should not be impacted").
 - appengine/18003 and 3 sibling posts lose europe-west1;us-central1 ("outside").
@@ -173,13 +247,23 @@ Text-region changes from the review fix (9 incidents), for example:
 - Times are GCP's own `begin`/`end`; the window stated in the report is only flagged.
 - Text regions are conservative. A region is dropped when its clause contains exclusion wording
   even if it was impacted (e.g. "resolved everywhere except europe-west1"). Status lists
-  ("us-central1: In progress") and command examples are not used. Multi-region words
-  ("US multi-region") and old names ("us-central") are not mapped.
+  ("us-central1: In progress") and command examples are not used. "us-central" and "the US
+  region" are not mapped.
+- **Region lists are product-wide.** GCP's feed often lists every region of the product: 189 rows
+  have >= 20 regions (130 multi_region, 59 global). Examples: the Apigee SAML portal lists 39
+  regions + Global, and Storage Transfer lists 35. This is GCP's own data, but it inflates
+  "regions affected together".
+- `regions` mixes region codes (`us-central1`) and GCP multi-region codes (`us`, `eu`,
+  `europe`, `asia`, `nam5`, ...). Multi-region codes come from the feed or from the text mapping above.
+- Global scope from text is conservative and **under-counts global**. For example "delays in
+  mirroring for Bitbucket globally" (UwUpRmYL..., multi_region with 25 feed regions) and
+  "Unable to connect to Cloud Shell globally" (zall/21004) are not global, because the
+  statement shapes are not in the list.
 - Feed fields often list every region (+Global) for global products. dS9ps52MUnxQfyDGPfkY
   (europe-west9 fire) is scope global: the feed lists `Global` and an update says
   "Cloud Console: Experienced a global outage".
-- Removed/duplicate posts and "linked to a single Google incident" child records are kept.
-  Filter on `removed_from_feed` if needed.
+- Removed, duplicate and linked child posts are kept. Use the `removed_from_feed`,
+  `possible_duplicate_of:` and `linked_to:` flags to filter or group them.
 - service_id changes format in 2021 (slug -> opaque id) because the feed changed.
 
 ## Comparison with published 2018-2020 files (vendor=GCP)

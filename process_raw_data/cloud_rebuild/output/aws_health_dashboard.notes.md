@@ -33,7 +33,16 @@ has one stray character after the JSON array (ignored).
   (often `global` or `us-east-1` for global services) is not used.
 - Follow-ups: a single-message event that only points to a post-event summary would be dropped
   (rule as in the feed); 0 such events in the pulls.
-- `first_seen`/`last_seen` are empty: pull times of day are unknown and the pulls are not snapshots.
+- `first_seen`/`last_seen` are **empty for every row** (NaT): pull times of day are unknown and the
+  pulls are not snapshots. Do not compare them with aws_status_feed.
+- `severity_raw` is the event's level (peak; never "0"), while aws_status_feed has the status at its
+  last snapshot (can be "0"). The column means different things in the two sources.
+- `last_notification` is the last log entry, which can be months after the event when a post-event
+  summary is appended (multipleservices-us-east-1|1686683280: end 2023-06-13 22:37,
+  last_notification 2023-10-20). It is not a resolution time.
+- `informational_post` (same rule as the feed): 0 rows. Zone abbreviations are checked as in the
+  feed (`zone_corrected`/`zone_mismatch`: 0 rows; the default zone is America/Los_Angeles at the
+  message timestamp, always valid).
 
 ## Coverage (by start_time year)
 
@@ -45,7 +54,9 @@ has one stray character after the JSON array (ignored).
 | 2025 (to May 12) | 15 | 15 | 0 | 0 | 0 |
 
 Pull windows: 2022-05-16..2023-04-16, 2023-04-06..2024-03-26, 2024-06-04..2025-05-12 (first/last
-event). **Gap: no pull covers 2024-04-11..2024-05-27** (no events 2024-03-26..2024-06-04).
+event). **Gaps:** no pull covers 2024-04-11..2024-05-27 (no events 2024-03-26..2024-06-04); and no
+events 2023-04-16..2023-05-26, a gap in AWS posting (it is inside the 2024april11 pull's window and
+the feed shows nothing new until its end on 2023-04-26).
 Location: 100 service_id, 11 text, 23 none. Scope: 100 regional, 30 unspecified, 3 multi_region, 1 global.
 Flags: end_not_stated 9, zone_assumed 9, multiple_ranges 4, onset_before_range 2,
 start_from_first_notification 2, recurrence_envelope 1, no_time_in_text 1, unrelated_range_ignored 1.

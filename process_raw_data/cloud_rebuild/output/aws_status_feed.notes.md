@@ -13,6 +13,12 @@ Code: `cloud_rebuild/sources/aws_status_feed.py`, `aws_common.py`; tests `tests/
   with its own updates, every heading is a separate post (1 entry: workdocs-us-west-2|1502691286,
   Aug 2017) with its own title, updates and times; `incident_id = service|date#p<k>` (k = order in
   the entry), flag `split_from_multi_post_entry`.
+- **Zones.** Abbreviations keep their fixed meaning. A PST/PDT written in the text that is not in
+  force on that date (America/Los_Angeles, e.g. "3:53 PM PST Between 9:37 AM and 2:55 PM PDT" on
+  2017-02-28) is replaced by the update stamp's zone when that one is in force (`zone_corrected`,
+  4 rows: lightsail-us-east-1|1488312216, workmail-us-west-2|1481674681,
+  autoscaling-us-gov-west-1|1518121810, rds-ap-southeast-2|1579742960); otherwise it is kept and
+  flagged `zone_mismatch` (0 rows). Update stamps are kept as written; `stamp_zone_mismatch` (0 rows).
 - **Update times.** Each `<span class="yellowfg">` stamp (`2:04 PM PST`, `Jan 23, 6:08 PM PST`) is
   read with its own zone (PST=UTC-8, PDT=UTC-7, as written). First update of a post = the
   occurrence of that clock time nearest to `date` (`date` is within 1 min of the first stamp for 1444
@@ -64,6 +70,14 @@ Code: `cloud_rebuild/sources/aws_status_feed.py`, `aws_common.py`; tests `tests/
   are not scope evidence); "multiple/several/many regions" or >= 2 regions -> `multi_region`;
   posting region only -> `regional`; else `unspecified` (a single region named in the text of a
   global service does not say the impact was limited to it).
+- **Withdrawn and informational posts** (flags only, rows kept). `removed_from_feed`: the incident
+  left the feed more than 7 days before it normally would. Normal = first update + 365 days (all 316
+  incidents that left before the cuts stayed 370-400 days), or the 2022-04-26 archive cut (381
+  incidents left in that snapshot), or the end of the snapshots 2023-04-26. 2 rows:
+  ecr-us-east-2|1538769188 (one snapshot), elasticcontainerservice-us-west-2|1512607291 (18 h, one
+  "investigating" update). `informational_post`: single update, no impact window of its own, and
+  describes an event of an earlier day ("On October 22, 2019, we detected ...") or only offers more
+  information. 1 row: route53|1571877848 (stored as a 0-min incident at its post time).
 - `title` = summary (or the `<h4>` heading of a split post), `description` = one line per update
   `"<stamp> <text>"`, `severity_raw` = status of the final entry ("0"-"3").
 
@@ -84,8 +98,9 @@ Incidents before 2017-11-22 are known only from the archive of the first snapsho
 2016-11); their text is the Nov 2017 version. Location: 672 service_id, 25 text, 80 none.
 Scope: 669 regional, 101 unspecified, 4 global, 3 multi_region.
 Flags: no_time_in_text 35, end_not_stated 34, multiple_ranges 23, merged_entries_with_different_date 14,
-zone_assumed 13, meridiem_inferred 5, start_from_first_notification 4, final_version_has_fewer_updates 4,
-onset_before_range 3, split_from_multi_post_entry 2, has_follow_up_post 1, recurrence_envelope 1.
+zone_assumed 13, meridiem_inferred 5, zone_corrected 4, start_from_first_notification 4,
+final_version_has_fewer_updates 4, onset_before_range 3, split_from_multi_post_entry 2,
+removed_from_feed 2, informational_post 1, has_follow_up_post 1, recurrence_envelope 1.
 
 ## Checks
 - Tokyo RDS 2019-08-23 (rds-ap-northeast-1|1566537770): 03:36 -> 13:05 UTC; old file 2019-08-22 13:36.
@@ -120,6 +135,14 @@ onset_before_range 3, split_from_multi_post_entry 2, has_follow_up_post 1, recur
   backup-eu-central-1 2019-10-08, rds-ap-northeast-1 2019-08-23.
 
 ## Known limitations
+- **Posting gap:** the feed's last incident starts 2023-04-16 and the snapshots end 2023-04-26; the
+  Health Dashboard has no new event until 2023-05-26, so 2023-04-16..2023-05-26 has no AWS events.
+- **Root cause vs dependent rows:** s3-us-standard|1488310593 (the cause of the 2017-02-28 event)
+  starts at its first notification 19:37Z (`start_from_first_notification`: its text gives no
+  onset), while the ~47 dependent-service rows of that event state 9:37 AM PST = 17:37Z. Do not
+  rank root causes by start_time.
+- **last_notification is not a resolution time:** a post-event-summary update appended later moves
+  it (directconnect-ap-northeast-1|1630543140: end 2021-09-02 04:42, last_notification 2021-09-07).
 - Undated times are placed on the most recent day before the update; an undated range longer than
   24 h would be cut short (AWS writes dates for such ranges in every case seen).
 - Several ranges are stored as their envelope (start of first, end of last), not as separate intervals.

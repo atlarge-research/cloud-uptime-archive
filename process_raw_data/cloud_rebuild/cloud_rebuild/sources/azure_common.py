@@ -124,7 +124,8 @@ _alias_alt = "|".join(
 # Word boundaries; do not match "West US 2" as "West US" followed by " 2" (the longer alias is tried
 # first). The negative lookahead stops "East US 2" being read as "East US" + "2" where the digit
 # is part of something else, and "China East" inside "China East 2".
-_REGION_RE = re.compile(rf"(?<![A-Za-z0-9])({_alias_alt})(?![A-Za-z0-9])", re.I)
+# "East US metro locations" are edge metros, not the region
+_REGION_RE = re.compile(rf"(?<![A-Za-z0-9])({_alias_alt})(?![A-Za-z0-9])(?!\s+metro)", re.I)
 
 
 _HEADER_ALIASES = {_norm_key(k): v for k, v in HEADER_VARIANTS.items()}
@@ -459,6 +460,11 @@ _END_PHRASE_RE = re.compile(
     re.S | re.I,
 )
 
+_END_AT_RE = re.compile(
+    rf"\b[Aa]t\s+{_point('a')}\s*,?\s+[^.\n]{{0,100}}?\b(?:reverted\s+to\s+normal|returned\s+to\s+normal|"
+    rf"(?:was|were|has\s+been|have\s+been)\s+(?:fully\s+)?(?:mitigated|resolved|recovered)|fully\s+recovered)",
+    re.S)
+
 TZ_OFFSETS = {"UTC": 0, "GMT": 0, "PST": -8, "PDT": -7, "EST": -5, "EDT": -4, "CET": 1, "CEST": 2}
 
 
@@ -512,6 +518,14 @@ def _offset_hours(tz: str | None, off: str | None) -> tuple[float | None, list[s
     if tz in TZ_OFFSETS:
         return TZ_OFFSETS[tz], []
     return None, [f"ambiguous_tz_{tz}"]
+
+
+def _zone_offset(tz: str | None, off: str | None, context: str) -> tuple[float | None, list[str]]:
+    """Offset of a written zone; plain CST counts as UTC+8 only when the post defines it so."""
+    if tz == "CST" and not off and re.search(
+            r"\bCST\s*\(\s*(?:UTC|GMT)\s*\+\s*0?8(?::?00)?\s*\)|China Standard Time", context or ""):
+        off = "+8"
+    return _offset_hours(tz, off)
 
 
 def _infer_year(day: int, mon: int, ref: dt.date) -> tuple[int, list[str]]:
@@ -761,11 +775,14 @@ def _windows(sec: str, post_date: dt.date | None, context: str) -> ImpactTimes:
         # an explicit end in the same paragraph as the start ("... partially restored at 14:40 UTC and
         # fully restored at 17:39 UTC"); later paragraphs often give ends of single services
         par_end = sec.find("\n", pos)
-        for m in _END_PHRASE_RE.finditer(sec, pos, par_end if par_end >= 0 else len(sec)):
+        cands = list(_END_PHRASE_RE.finditer(sec, pos, par_end if par_end >= 0 else len(sec)))
+        # "At 16:50 CST the traffic conditions reverted to normal state ..." anywhere in the section
+        cands += list(_END_AT_RE.finditer(sec, pos))
+        for m in cands:
             pa = _point_parts(m, "a")
             if pa[3] is None and pa[4] is None:
                 continue  # no zone written: unusable
-            off, _ = _offset_hours(pa[3], pa[4])
+            off, _ = _zone_offset(pa[3], pa[4], context or sec)
             if off is None:
                 continue
             d = pa[2] if pa[2][0] is not None else (start.day, start.month, start.year)
@@ -828,21 +845,77 @@ _CLOUD_WIDE_RE = re.compile(
 _REGION_COUNT_RE = re.compile(r"\b(?:in|across)\s+(?:\d+|two|three|four|five|several|multiple)\s+regions\b", re.I)
 
 
-def location_fields(title: str, summary: str, other_titles: list[str] = ()) -> dict:
+# explicit list of affected regions: "This event impacted customers in the following US regions: ..."
+_REGION_LIST_RE = re.compile(
+    r"\b(?:following|these|below)\s+(?:[A-Za-z-]+\s+){0,3}regions?\b[^.:\n]{0,40}?:?\s*(?P<list>[^.\n]+)", re.I)
+# "customers using ARM in Australia East were not impacted"
+_NEGATED_AFTER_RE = re.compile(
+    r"[^.;\n]{0,40}?\b(?:(?:were|was|are|is|have\s+been|has\s+been)\s+not\s+(?:been\s+)?(?:impacted|affected)|"
+    r"(?:were|was|are|is)\s+unaffected|(?:saw|experienced|had)\s+no\s+impact)", re.I)
+_GLOBAL_BODY_RE = re.compile(r"\bglobally\b|\ball\s+(?:azure\s+)?regions\b|\bmultiple\s+regions\b", re.I)
+# notices that only point elsewhere ("Communications will be posted in a separate, updated message")
+POINTER_RE = re.compile(
+    r"re-assessed impact|communications?\s+will\s+(?:be\s+)?(?:posted|provided)\s+in\s+a\s+separate|"
+    r"further\s+updates\s+will\s+be\s+provided\s+under\s+tracking\s+id|"
+    r"check\s+for\s+status\s+updates\s+in\s+the\s+azure\s+portal|"
+    r"will\s+continue\s+to\s+receive\s+communications\s+in\s+their\s+(?:azure\s+)?management\s+portals?|"
+    r"will\s+be\s+communicated\s+(?:with|to)\s+via\s+their\s+management\s+portal|"
+    r"this\s+communication\s+has\s+now\s+been\s+closed", re.I)
+POINTER_TID_RE = re.compile(r"under\s+tracking\s+id\s+([A-Z0-9_]{3,4}-[A-Z0-9_]{3,4})", re.I)
+
+
+def is_pointer_notice(text: str, has_time: bool) -> bool:
+    """A post without an impact time that only points to another message / the portal."""
+    return not has_time and bool(POINTER_RE.search(text or ""))
+
+
+def negated_regions(text: str) -> set[str]:
+    """Regions the text says were not impacted."""
+    out = set()
+    t = _expand_shared(text or "")
+    for m in _REGION_RE.finditer(t):
+        if _NEGATED_AFTER_RE.match(t, m.end()):
+            out.add(_ALIASES[_norm_key(m.group(1))])
+    return out
+
+
+def list_regions(text: str) -> list[tuple[str, str]]:
+    """Regions of an explicit list ("in the following US regions: A, B and C"), if it names >= 2."""
+    for m in _REGION_LIST_RE.finditer(text or ""):
+        regs = find_regions(m.group("list"))
+        if len(regs) >= 2:
+            return regs
+    return []
+
+
+def location_fields(title: str, summary: str, other_titles: list[str] = (), text: str = "",
+                    has_impact: bool = True) -> dict:
     """regions / location_raw / location_source / scope (+ location flags) for a post.
 
-    Regions come from the gazetteer on the (final) title first, else the impact summary, else earlier
-    titles. The impact summary overrides the title when it names regions and does not contain the
-    title's regions (a correction, e.g. title "East US", text "East US 2 and West US"); it extends
-    the title when the title gives a count ("in 3 regions") or says multiple regions. scope: explicit
-    wording first ("all Azure China regions" = multi_region, not global; "worldwide" = global); else
-    multi_region if > 1 region; regional if exactly one region named in a title; otherwise unspecified.
+    Regions come from the gazetteer on the (final) title first. An explicit region list in the text
+    ("the following US regions: ...") wins when the title names none or a subset of it
+    (``regions_from_text_list``). The impact summary overrides the title when it names regions and
+    does not contain the title's regions (a correction), but only if it has an impact statement
+    (``has_impact``; a pointer like "related to an underlying Storage issue in West US, further updates
+    under tracking ID ..." is no correction); it extends the title when the title gives a count ("in 3
+    regions") or says multiple regions. Else the impact summary, else earlier titles. Regions the text
+    says were not impacted are removed (``region_negated_in_text``). A title naming a region while the
+    body names none and speaks of all/multiple regions or "globally" is flagged
+    ``title_body_inconsistent``. scope: explicit wording first ("all Azure China regions" =
+    multi_region, not global; "worldwide" = global); else multi_region if > 1 region; regional if
+    exactly one region named in a title; otherwise unspecified.
     """
     flags: list[str] = []
+    text = text or summary
     t_regions = find_regions(title)
     s_regions = find_regions(summary)
-    tset, sset = {c for c, _ in t_regions}, {c for c, _ in s_regions}
-    if t_regions and s_regions and not tset <= sset:
+    l_regions = list_regions(text)
+    tset, sset, lset = ({c for c, _ in x} for x in (t_regions, s_regions, l_regions))
+    if l_regions and tset <= lset:
+        regs = t_regions + [r for r in l_regions if r[0] not in tset]
+        src = "text"
+        flags.append("regions_from_text_list")
+    elif t_regions and s_regions and not tset <= sset and has_impact:
         regs, src = s_regions, "text"
         flags.append("title_region_corrected_by_text")
     elif t_regions and s_regions and sset > tset and (_REGION_COUNT_RE.search(title) or MULTI_RE.search(title)):
@@ -851,6 +924,8 @@ def location_fields(title: str, summary: str, other_titles: list[str] = ()) -> d
         flags.append("regions_extended_from_text")
     elif t_regions:
         regs, src = t_regions, "title"
+        if not s_regions and _GLOBAL_BODY_RE.search(text) and has_impact:
+            flags.append("title_body_inconsistent")
     else:
         regs, src = s_regions, "text"
         if not regs:
@@ -859,6 +934,10 @@ def location_fields(title: str, summary: str, other_titles: list[str] = ()) -> d
                 if regs:
                     src = "title"
                     break
+    neg = negated_regions(text) - {c for c, _ in find_regions(_strip_negated(summary))}
+    if neg & {c for c, _ in regs}:
+        regs = [r for r in regs if r[0] not in neg]
+        flags.append("region_negated_in_text")
     geo = list(dict.fromkeys(m.group(0) for t in (title, *other_titles) for m in _GEO_RE.finditer(t)))
     if regs:
         raw = "; ".join(r for _, r in regs)
@@ -882,3 +961,16 @@ def location_fields(title: str, summary: str, other_titles: list[str] = ()) -> d
         "scope": scope,
         "location_flags": flags,
     }
+
+
+def _strip_negated(text: str) -> str:
+    """Text without the clauses that say a region was not impacted."""
+    t = _expand_shared(text or "")
+    out, pos = [], 0
+    for m in _REGION_RE.finditer(t):
+        n = _NEGATED_AFTER_RE.match(t, m.end())
+        if n:
+            out.append(t[pos:m.start()])
+            pos = n.end()
+    out.append(t[pos:])
+    return "".join(out)

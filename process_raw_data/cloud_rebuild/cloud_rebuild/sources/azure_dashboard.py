@@ -26,9 +26,10 @@ Steps
    (the old ID is kept as an alias). Banners that explicitly refer to the banner above ("Please review
    the message above which is also impacting resources in Azure China regions") join its group, and
    banners that state the same impact start ("Starting at 15:57 UTC on 13 Jun 2018"), shown together
-   or within 6 h, are one group (never across different tracking IDs).
+   or within 6 h, are one group (never across different tracking IDs or titles naming different regions).
    Each per-service incident gets the banner group shown while it was on the dashboard: the only one;
-   or the only one naming the service, else its region, else its cloud (China / Government columns);
+   banners whose title names only other regions are dropped; then the only one naming the service,
+   else its region, else its cloud (China / Government columns);
    or, for one message posted twice, the one shown longest; otherwise none (ambiguous). Rules:
    (1) group with a tracking ID -> one outage; (2) group without one, overlapping/adjacent intervals
    -> one outage; (3) no banner assigned -> the per-service incident alone.
@@ -269,26 +270,75 @@ def poll_flags(start: pd.Timestamp, start_bound: float | None, end: pd.Timestamp
     return flags
 
 
+def cloud_of(key: str) -> str:
+    """public | gov | china | germany for a region code or non-regional column."""
+    k = key.lower()
+    if k.startswith("china"):
+        return "china"
+    if k.startswith(("usgov", "usdod", "us gov", "us dod")):
+        return "gov"
+    if k.startswith("germany non-regional") or k in ("germanycentral", "germanynortheast"):
+        return "germany"
+    return "public"
+
+
+def _chain(service: str, ivs: list[dict]) -> list[dict]:
+    ivs = sorted(ivs, key=lambda x: (x["first_seen"], x["end"], x["key"]))
+    out, cur = [], None
+    for iv in ivs:
+        if cur is not None and iv["first_seen"] <= cur["end"]:
+            cur["ivs"].append(iv)
+            cur["end"] = max(cur["end"], iv["end"])
+            cur["last_seen"] = max(cur["last_seen"], iv["last_seen"])
+        else:
+            cur = {"service": service, "first_seen": iv["first_seen"], "last_seen": iv["last_seen"],
+                   "end": iv["end"], "ivs": [iv]}
+            out.append(cur)
+    return out
+
+
 def group_incidents(intervals: list[dict]) -> list[dict]:
-    """Per service: overlapping/adjacent intervals -> one incident."""
-    by_service = defaultdict(list)
+    """Per service and cloud (public / Gov / China / Germany sovereign): overlapping/adjacent
+    intervals -> one incident. Cells of one service in different clouds are separate incidents."""
+    by_key = defaultdict(list)
     for iv in intervals:
-        by_service[iv["key"][0]].append(iv)
+        by_key[(iv["key"][0], cloud_of(iv["key"][1]))].append(iv)
     incs = []
-    for service in sorted(by_service):
-        ivs = sorted(by_service[service], key=lambda x: (x["first_seen"], x["end"], x["key"]))
-        cur = None
-        for iv in ivs:
-            if cur is not None and iv["first_seen"] <= cur["end"]:
-                cur["ivs"].append(iv)
-                cur["end"] = max(cur["end"], iv["end"])
-                cur["last_seen"] = max(cur["last_seen"], iv["last_seen"])
-            else:
-                cur = {"service": service, "first_seen": iv["first_seen"], "last_seen": iv["last_seen"],
-                       "end": iv["end"], "ivs": [iv]}
-                incs.append(cur)
+    for service, cloud in sorted(by_key):
+        incs += _chain(service, by_key[(service, cloud)])
     incs.sort(key=lambda i: (i["first_seen"], i["service"]))
     return incs
+
+
+def split_by_banner_regions(incs: list[dict], banner_timeline: list[tuple]) -> list[dict]:
+    """Split a service incident over several regions when the banners shown during it name disjoint
+    parts of its regions (e.g. one banner for UK South, another for West Europe): each part becomes its
+    own service incident (flag ``split_by_banner_region``). Otherwise unchanged."""
+    btimes = [b[0] for b in banner_timeline]
+    out = []
+    for inc in incs:
+        keys = sorted({iv["key"][1] for iv in inc["ivs"]})
+        if len(keys) < 2:
+            out.append(inc)
+            continue
+        lo = bisect.bisect_left(btimes, inc["first_seen"])
+        hi = bisect.bisect_right(btimes, inc["last_seen"])
+        parts = []
+        for entry in banner_timeline[lo:hi]:
+            for b in entry[1]:
+                named = frozenset(c for c, _ in ac.find_regions(b["title"])) & set(keys)
+                if named and named not in parts:
+                    parts.append(named)
+        disjoint = len(parts) >= 2 and all(not (a & b) for i, a in enumerate(parts) for b in parts[i + 1:])
+        if not (disjoint and frozenset().union(*parts) == set(keys)):
+            out.append(inc)
+            continue
+        for part in sorted(parts, key=sorted):
+            for sub in _chain(inc["service"], [iv for iv in inc["ivs"] if iv["key"][1] in part]):
+                sub["split"] = True
+                out.append(sub)
+    out.sort(key=lambda i: (i["first_seen"], i["service"]))
+    return out
 
 
 def _slug(s: str) -> str:
@@ -322,6 +372,8 @@ def build_rows(incs: list[dict], banner_timeline: list[tuple], raw_headers: dict
         flags = poll_flags(inc["first_seen"], start_unc, inc["end"], end_unc, censored) + other
         if [k for k in keys if k not in ac.REGION_NAMES] and codes:
             flags.append("some_columns_not_regions")
+        if inc.get("split"):
+            flags.append("split_by_banner_region")
         if top == "Information":
             flags.append("advisory")
         # banners shown while the incident was on the dashboard
@@ -413,6 +465,10 @@ def replacement_evidence(old: dict, new: dict, day, cells_continue: bool) -> boo
     snapshot)? Needs shared content, never just position or timing: the same impact start written in
     both, or similar text. A change of tracking ID additionally needs the same title or start and
     cells that continue across the two snapshots."""
+    r_old = {c for c, _ in ac.find_regions(old["title"])}
+    r_new = {c for c, _ in ac.find_regions(new["title"])}
+    if r_old and r_new and not r_old & r_new:
+        return False  # titles name different regions: different messages
     s_old, s_new = banner_start(old, day), banner_start(new, day)
     same_start = s_old is not None and s_old == s_new
     a, b = _norm_text(old), _norm_text(new)
@@ -522,8 +578,11 @@ def banner_threads(timeline: list[tuple]):
             if st is None:
                 continue
             k0 = by_start.get(st)
+            r0 = {c for c, _ in ac.find_regions(threads[k0]["banner"]["title"])} if k0 is not None else set()
+            r1 = {c for c, _ in ac.find_regions(b["title"])}
             if k0 is not None and k0 != assign[i] and t - threads[k0]["last_seen"] <= THREAD_GAP \
-                    and not (threads[k0]["tid"] and threads[assign[i]]["tid"] and threads[k0]["tid"] != threads[assign[i]]["tid"]):
+                    and not (threads[k0]["tid"] and threads[assign[i]]["tid"] and threads[k0]["tid"] != threads[assign[i]]["tid"]) \
+                    and not (r0 and r1 and not r0 & r1):  # two banners for different regions stay apart
                 union(assign[i], k0)
             by_start[st] = assign[i]
         per.append(here)
@@ -537,8 +596,9 @@ def assign_banner(row: dict, btimes: list, per: list, gid=lambda k: k) -> tuple[
     """Banner group of one per-service incident.
 
     Candidates = banner groups shown while the incident was on the dashboard. One -> it. Several -> the
-    only one whose text names the service, else the only one naming one of the incident's regions,
-    else the only one naming the incident's cloud (Azure China / Government columns); if several
+    banners whose title names only other regions are dropped; then the only one whose text names the
+    service, else the only one naming one of the incident's regions, else the only one naming the
+    incident's cloud (Azure China / Government columns); if several
     name it with the same normalised title (one message posted twice), the one shown in more
     snapshots; otherwise none (ambiguous). ``gid`` maps a thread to its group."""
     lo = bisect.bisect_left(btimes, row["first_seen"])
@@ -556,6 +616,7 @@ def assign_banner(row: dict, btimes: list, per: list, gid=lambda k: k) -> tuple[
                 latest[g] = b
                 if k == g:
                     root_seen.add(g)
+    row["_cands"] = dict(latest)
     if not latest:
         return None, "no_banner", None
     if len(latest) == 1:
@@ -570,6 +631,12 @@ def assign_banner(row: dict, btimes: list, per: list, gid=lambda k: k) -> tuple[
                   and rx.search(text)]
         return (svc in text.lower(), bool(codes & {c for c, _ in ac.find_regions(text)}), bool(clouds))
 
+    # banners whose title names only other regions are about something else
+    if codes:
+        other = {k for k, b in latest.items()
+                 if (named := {c for c, _ in ac.find_regions(b["title"])}) and not named & codes}
+        if other and len(other) < len(latest):
+            latest = {k: b for k, b in latest.items() if k not in other}
     m = {k: mentions(b) for k, b in sorted(latest.items(), key=lambda kv: str(kv[0]))}
     for idx, how in ((0, "banner_names_service"), (1, "banner_names_region"), (2, "banner_names_cloud")):
         hit = [k for k, v in m.items() if v[idx]]
@@ -612,6 +679,8 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             groups.append([r])
         else:
             by_group[r["_thread"]].append(r)
+    rule3 = [g[0] for g in groups]
+    groups = []
     for g in sorted(by_group):
         rs = sorted(by_group[g], key=lambda r: (r["start_time"], r["service_name"]))
         if g in canonical:  # rule 1: one tracking ID (with aliases)
@@ -628,10 +697,12 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             else:
                 cur, end = [r], r["end_time"]
                 groups.append(cur)
+    groups += join_unattributed(rule3, groups)
     rows = []
     for g in groups:
         g.sort(key=lambda r: (r["start_time"], r["service_name"]))
-        rule = g[0]["_rule"]
+        own = [r for r in g if not r.get("_joined")] or g  # members attributed by the outage's rule
+        rule = own[0]["_rule"]
         first = g[0]
         last = max(g, key=lambda r: (r["end_time"], r["service_name"]))
         services = list(dict.fromkeys(r["service_name"] for r in g))
@@ -652,7 +723,7 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
                 flags.append("noncontiguous")
                 break
             reach = max(reach, e0)
-        root = g[0]["_thread"] if rule in (1, 2) else None
+        root = own[0]["_thread"] if rule in (1, 2) else None
         tid = canonical.get(root, "") if rule == 1 else ""
         aliases = [x for x in group_tids.get(root, []) if x != tid] if rule == 1 else []
         if rule == 1:
@@ -663,9 +734,11 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             flags.append("grouped_by_banner")
         else:
             flags.append(first["_assign"])  # no_banner | banner_ambiguous
+        if any(r.get("_joined") for r in g):
+            flags.append("joined_ambiguous_cells")
         if top == "Information":
             flags.append("advisory")
-        banner = max(g, key=lambda r: (r["last_seen"], r["service_name"]))["_banner"] if rule in (1, 2) else None
+        banner = max(own, key=lambda r: (r["last_seen"], r["service_name"]))["_banner"] if rule in (1, 2) else None
         if banner:
             title = banner["title"] or f"{services[0]} - {top}"
             ids = ", ".join([tid] + aliases) if tid else ""
@@ -703,11 +776,154 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             "_prev_snapshot": first["_prev_snapshot"],
             "_cells": ";".join(r["incident_id"] for r in g),
         })
+    rows += banner_only_outages(recs, threads, per, find, btimes, canonical, group_tids, rows)
     df = pd.DataFrame(rows)
     df = df.sort_values(["start_time", "incident_id"]).reset_index(drop=True)
     dup = df.groupby("incident_id").cumcount()
     df.loc[dup > 0, "incident_id"] = df.loc[dup > 0, "incident_id"] + "#" + (dup[dup > 0] + 1).astype(str)
     return df
+
+
+def _named(b: dict) -> tuple[frozenset, frozenset]:
+    """(region codes, clouds) named in a banner."""
+    text = f"{b['title']} {b['text'][:600]}"
+    codes = frozenset(c for c, _ in ac.find_regions(text))
+    clouds = frozenset(name for name, (rx, _) in _CLOUDS.items() if rx.search(text))
+    return codes, clouds
+
+
+def join_unattributed(rule3: list[dict], groups: list[list[dict]]) -> list[list[dict]]:
+    """Service incidents without an attributable banner (rule 3).
+
+    1. Join one to an outage it overlaps or touches when (a) every candidate banner names the same
+       region (one of the incident's) or the same cloud and the outage belongs to one of those banners,
+       or (b) the outage has a service incident with the same start snapshot sharing a region
+       column. Several possible outages: same start first, then largest overlap, then earliest.
+    2. The rest: incidents starting in the same snapshot and sharing a region column form one
+       outage (flag banner_ambiguous kept).
+    Returns the new rule-3 groups; joined incidents are appended to ``groups`` in place."""
+    left = []
+    for r in sorted(rule3, key=lambda r: (r["start_time"], r["service_name"])):
+        cands = r.get("_cands") or {}
+        codes = set(r["_codes"])
+        cols = set(r["_cols"])
+        same = False
+        if len(cands) > 1:
+            named = [_named(b) for b in cands.values()]
+            common = frozenset.intersection(*[n[0] for n in named]) & codes
+            clouds = frozenset.intersection(*[n[1] for n in named])
+            same = bool(common) or (bool(clouds) and codes and
+                                     all(any(_CLOUDS[c][1](x) for c in clouds) for x in codes))
+        best = None
+        for g in groups:
+            gs, ge = min(m["start_time"] for m in g), max(m["end_time"] for m in g)
+            if not (gs <= r["end_time"] and r["start_time"] <= ge):
+                continue
+            same_start = any(m["start_time"] == r["start_time"] and set(m["_cols"]) & cols for m in g)
+            by_banner = same and g[0]["_thread"] in cands
+            if not (same_start or by_banner):
+                continue
+            ov = (min(ge, r["end_time"]) - max(gs, r["start_time"])).total_seconds()
+            key = (not same_start, -ov, gs, g[0]["incident_id"])
+            if best is None or key < best[0]:
+                best = (key, g)
+        if best is not None:
+            r["_joined"] = True
+            best[1].append(r)
+        else:
+            left.append(r)
+    # 2. same start snapshot + shared region column
+    out: list[list[dict]] = []
+    for r in left:
+        for g in out:
+            if g[0]["start_time"] == r["start_time"] and any(set(m["_cols"]) & set(r["_cols"]) for m in g):
+                g.append(r)
+                break
+        else:
+            out.append([r])
+    return out
+
+
+_INVESTIGATING_RE = re.compile(r"investigat|emerging|alerts?\b", re.I)
+
+
+def banner_only_outages(recs, threads, per, find, btimes, canonical, group_tids, outage_rows) -> list[dict]:
+    """Banner groups that no service incident was assigned to and that were no candidate of an
+    unattributed one: an event shown only as a banner (no status icon changed). Skipped when every
+    title of the group is an 'Investigating' notice and an outage sharing a named region (any outage if
+    the banner names none) starts while it is shown or within GAP after; when the banner names regions
+    and an outage in one of them overlaps it; or when its tracking ID is already an outage's."""
+    covered = {r["_thread"] for r in recs if r["_thread"] is not None}
+    for r in recs:
+        if r["_thread"] is None:
+            covered |= set((r.get("_cands") or {}).keys())
+    shows: dict[int, list[int]] = defaultdict(list)
+    versions: dict[int, list[dict]] = defaultdict(list)
+    for i, here in enumerate(per):
+        for k, b in here:
+            g = find(k)
+            if not shows[g] or shows[g][-1] != i:
+                shows[g].append(i)
+            versions[g].append((k, b))
+    rows = []
+    for g in sorted(shows):
+        if g in covered:
+            continue
+        idx = shows[g]
+        first, last = btimes[idx[0]], btimes[idx[-1]]
+        own = [b for k, b in versions[g] if k == g] or [b for _, b in versions[g]]
+        banner = own[-1]
+        titles = {b["title"] for _, b in versions[g]}
+        regs = list(dict.fromkeys(c for b in own for c, _ in ac.find_regions(b["title"])))
+        if all(_INVESTIGATING_RE.search(t) for t in titles):
+            later = [o for o in outage_rows if first <= o["start_time"] <= last + GAP
+                     and (not regs or set(o["regions"].split(";")) & set(regs))]
+            if later:
+                continue
+        # a banner naming regions while an outage in one of those regions is on the dashboard is a
+        # second message about that outage
+        if regs and any(o["start_time"] <= last + GAP and first <= o["end_time"]
+                        and set(o["regions"].split(";")) & set(regs) for o in outage_rows):
+            continue
+        tid0 = canonical.get(g, "")
+        if tid0 and any(tid0 in o["_banner_tids"].split(";") for o in outage_rows):
+            continue
+        nxt = idx[-1] + 1
+        end = btimes[nxt] if nxt < len(btimes) and btimes[nxt] - last <= GAP else last
+        censored = not (nxt < len(btimes) and btimes[nxt] - last <= GAP)
+        prev = btimes[idx[0] - 1] if idx[0] > 0 else None
+        start_unc = (first - prev).total_seconds() / 3600 if prev is not None else None
+        end_unc = None if censored else (end - last).total_seconds() / 3600
+        levels = [b["level"] for _, b in versions[g] if b["level"] in LEVELS]
+        top = max(levels, key=_level_key) if levels else ""
+        # (no `advisory` here: the banner icon is not the impact level; the new site shows most
+        # banners with the Information icon)
+        flags = poll_flags(first, start_unc, end, end_unc, censored) + ["banner_only"]
+        tid = canonical.get(g, "")
+        aliases = [x for x in group_tids.get(g, []) if x != tid]
+        if aliases:
+            flags.append("tracking_id_aliases")
+        ids = ", ".join([tid] + aliases) if tid else ""
+        rows.append({
+            "provider": "azure", "source": SOURCE,
+            "incident_id": f"azure-dashboard:{tid}" if tid else f"azure-dashboard:banner:{_slug(banner['title'])[:60]}:{first:%Y%m%dT%H%M%S}",
+            "service_id": "", "service_name": "",
+            "title": banner["title"],
+            "description": f"Banner [{banner['level']}] {banner['title']}" + (f" (Tracking ID {ids})" if ids else "")
+                           + f": {banner['text']}\n(no status icon changed while this banner was shown)",
+            "severity_raw": top,
+            "start_time": first, "end_time": end, "time_source": "snapshot",
+            "time_flags": ";".join(dict.fromkeys(flags)),
+            "first_seen": first, "last_seen": last,
+            "regions": ";".join(regs),
+            "location_raw": "; ".join(ac.REGION_NAMES[c] for c in regs),
+            "location_source": "title" if regs else "none",
+            "scope": "multi_region" if len(regs) > 1 else "regional" if len(regs) == 1 else "unspecified",
+            "_rule": 4, "_n_services": 0,
+            "_banner_tids": ";".join([tid] + aliases) if tid else "",
+            "_prev_snapshot": prev, "_cells": "",
+        })
+    return rows
 
 
 def _write(df: pd.DataFrame, name: str) -> pd.DataFrame:
@@ -751,9 +967,10 @@ def run() -> pd.DataFrame:
     incs = group_incidents(intervals)
     # every valid snapshot, also those without banners (a banner that vanished is seen as gone)
     btl = [(t, banners[s], states[s]) for t, s in snaps if s in states]
+    incs = split_by_banner_regions(incs, btl)
     cells = build_rows(incs, btl, raw_headers)
     outages = group_outages(cells, btl)
-    oid = {c: o for o, cs in zip(outages["incident_id"], outages["_cells"]) for c in cs.split(";")}
+    oid = {c: o for o, cs in zip(outages["incident_id"], outages["_cells"]) for c in cs.split(";") if c}
     cells["description"] = [f"Outage: {oid[i]}\n{d}" for i, d in zip(cells["incident_id"], cells["description"])]
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     cells_out = _write(cells, CELLS_SOURCE)
@@ -764,7 +981,7 @@ def run() -> pd.DataFrame:
     y = out["start_time"].dt.year
     print(pd.DataFrame({"cells": cells_out.groupby(cells_out["start_time"].dt.year).size(),
                         "outages": out.groupby(y).size(),
-                        **{f"rule{k}": outages[outages["_rule"] == k].groupby(y).size() for k in (1, 2, 3)}})
+                        **{f"rule{k}": outages[outages["_rule"] == k].groupby(y).size() for k in (1, 2, 3, 4)}})
           .fillna(0).astype(int).to_string())
     print("rule 3 reasons:", out.loc[outages["_rule"] == 3, "time_flags"].str.extract(r"(no_banner|banner_ambiguous)")[0].value_counts().to_dict())
     print("severity:", out["severity_raw"].value_counts().to_dict())

@@ -228,7 +228,7 @@ def test_window_in_text(text, expected):
 
 # --- review fixes: real final records (tests/fixtures/gcp_status_feed/final_records.json) ----
 
-FINAL = json.loads((FIX / "final_records.json").read_text())
+FINAL = json.loads((FIX / "final_records.json").read_text()) | json.loads((FIX / "final_records_2.json").read_text())
 
 
 def final(*keys):
@@ -363,3 +363,76 @@ def test_link_eras_reports_snapshot_times():
     assert g.link_eras(scans, vers) == {"idnew": "b/1"}
     with pytest.raises(ValueError, match="2021-04-19"):
         g.link_eras([scans[1], [("x", "new", ts("2021-01-02"), "Y", True)], scans[1]], vers)
+
+
+
+# --- data review: onset in text, duplicates/links, multi-regions in text ------------------
+
+def test_text_onset_earlier_than_begin():
+    # begin 2020-12-15 10:01Z; text 'beginning at Monday, 2020-12-14 12:00 US/Pacific' = 12-14 20:00Z
+    assert gc.text_onset(rec("cloud-networking/20011"))[0] == ts("2020-12-14 20:00")
+    r = final("cloud-networking/20011").loc["nGFv79FDfTbWfKU2aHRK"]
+    assert r.start_time == ts("2020-12-15 10:01:01")  # begin kept
+    assert "text_onset_earlier" in r.time_flags and "text_onset_later" not in r.time_flags
+
+
+def test_text_onset_later_than_begin():
+    # begin 2017-01-21 02:00Z; 'beginning at Friday, 2017-01-21 18:15 US/Pacific' (posted 01-21 08:06Z: date typo)
+    r = final("bigquery/18025").loc["bigquery/18025"]
+    assert "text_onset_later" in r.time_flags
+
+
+def test_text_onset_within_tolerance_and_forms():
+    # 'beginning Thursday, 2018-01-25 11:23 US/Pacific' = 19:23Z vs begin 19:05Z -> no flag
+    assert gc.text_onset(rec("storage/18001"))[0] == ts("2018-01-25 19:23")
+    r = final("storage/18001").loc["storage/18001"]
+    assert "text_onset" not in r.time_flags
+    assert gc.text_onset({"updates": [{"when": "2020-01-01T00:00:00Z",
+                                       "text": "issue beginning at 12:13 US/Pacific"}]}) is None  # no date
+    assert gc.text_onset({"updates": [{"when": "2020-01-01T00:00:00Z",
+                                       "text": "beginning on 2019-12-31 10:00"}]}) is None  # no zone
+
+
+def test_possible_duplicate_touching():
+    # same product and title; second starts 36 min after the first ended
+    out = final("wkgW3cQ2hSYTJ2FdoUPu", "VFJvYvv8SrfDs1oe45H3")
+    assert "possible_duplicate_of:wkgW3cQ2hSYTJ2FdoUPu" in out.loc["VFJvYvv8SrfDs1oe45H3"].time_flags
+    assert "possible_duplicate" not in out.loc["wkgW3cQ2hSYTJ2FdoUPu"].time_flags
+    assert len(out) == 2  # rows are kept
+
+
+def test_possible_duplicate_product_lists_overlap():
+    # identical times/titles; service_name product lists differ but share products
+    out = final("LdVmYRCym6X8E7ELZCtp", "k8vzThdsK2b8EviustGQ")
+    flags = out.loc["LdVmYRCym6X8E7ELZCtp"].time_flags + out.loc["k8vzThdsK2b8EviustGQ"].time_flags
+    assert flags.count("possible_duplicate_of:") == 1
+
+
+def test_not_duplicate_when_far_apart():
+    out = final("wkgW3cQ2hSYTJ2FdoUPu", "cloud-networking/20011")
+    assert not out.time_flags.str.contains("possible_duplicate").any()
+
+
+def test_linked_to_other_incident():
+    # 'Our engineers have determined this issue to be linked to a single Google incident ...
+    #  https://status.cloud.google.com/incident/zall/20003'
+    out = final("cloud-dataflow/20002", "zall/20003")
+    assert "linked_to:zall/20003" in out.loc["cloud-dataflow/20002"].time_flags.split(";")
+    assert gc.linked_incidents(rec("cloud-dataflow/20002")) == ["zall/20003"]
+    # target not in the output -> no flag
+    assert "linked_to" not in final("cloud-dataflow/20002").loc["cloud-dataflow/20002"].time_flags
+
+
+def test_text_multi_region_mapped():
+    # 'US multi-region' in the text -> us, scope multi_region
+    r = final("cloud-datastore/21001").loc["zpowCsUWo6sthoEFHA7n"]
+    assert (r.regions, r.scope, r.location_source) == ("us", "multi_region", "text")
+    assert gc.text_multi_regions("Multi-region/US: BigQuery latency")[0] == ["us"]
+    assert gc.text_multi_regions("errors in EU multi-regions and Asia multi-region")[0] == ["asia", "eu"]
+    assert gc.text_multi_regions("App Engine apps in us-central")[0] == []  # old name, not mapped
+
+
+def test_us_region_wording_not_mapped():
+    # 'Google Cloud Storage in the US region' is ambiguous (not 'multi-region') -> no location
+    r = final("storage/18001").loc["storage/18001"]
+    assert (r.regions, r.location_source) == ("", "none")

@@ -17,8 +17,9 @@ from cloud_rebuild.sources import aws_status_feed as feed
 
 FIXDIR = Path(__file__).parent / "fixtures" / "aws_status_feed"
 # entries.jsonl: all versions of a few incidents; entries_review.jsonl: latest version of the
-# incidents named in the code review (plus all three Kinesis 2020-11 entries).
-FIXES = [FIXDIR / "entries.jsonl", FIXDIR / "entries_review.jsonl"]
+# incidents named in the code review (plus all three Kinesis 2020-11 entries);
+# entries_review2.jsonl: latest version of the incidents named in the data review.
+FIXES = [FIXDIR / "entries.jsonl", FIXDIR / "entries_review.jsonl", FIXDIR / "entries_review2.jsonl"]
 UTC = timezone.utc
 
 
@@ -273,3 +274,42 @@ def test_explicit_scope_overrides_regional_key(built):
 def test_description_keeps_update_times(built):
     d = built.loc["rds-ap-northeast-1|1566537770"].description
     assert d.startswith("10:22 PM PDT ") and "\nAug 23, 6:19 AM PDT " in d and "<" not in d
+
+
+# ---------------------------------------------------------------- data review findings (real entries)
+
+
+def test_zone_wrong_for_date_is_corrected(built):
+    # "3:53 PM PST Between 9:37 AM and 2:55 PM PDT" on 2017-02-28: PDT is not in force in
+    # February, the stamp's PST is -> 17:37Z like every other row of the S3 event.
+    r = built.loc["lightsail-us-east-1|1488312216"]
+    assert r.start_time == T("2017-02-28 17:37") and r.end_time == T("2017-02-28 22:55")
+    assert "zone_corrected" in r.time_flags
+    assert "zone_corrected" in built.loc["workmail-us-west-2|1481674681"].time_flags
+    assert "zone_corrected" not in built.loc["rds-ap-northeast-1|1566537770"].time_flags
+
+
+def test_zone_mismatch_without_valid_stamp_is_flagged():
+    # PDT in February and the update itself also in PDT: nothing valid to fall back to.
+    upd = datetime(2017, 3, 1, 0, 0, tzinfo=UTC)
+    tt = ac.times_from_updates([(upd, -7, "Between 9:37 AM and 2:55 PM PDT we experienced errors")])
+    assert "zone_mismatch" in tt.flags and tt.start == datetime(2017, 2, 28, 16, 37, tzinfo=UTC)
+    assert ac.pacific_valid(-8, datetime(2017, 2, 28, tzinfo=UTC)) and ac.pacific_valid(-7, datetime(2017, 7, 1, tzinfo=UTC))
+
+
+def test_removed_from_feed(built):
+    # Seen in one snapshot only / gone after 18 h; posts normally stay ~370-400 days.
+    assert "removed_from_feed" in built.loc["ecr-us-east-2|1538769188"].time_flags
+    assert "removed_from_feed" in built.loc["elasticcontainerservice-us-west-2|1512607291"].time_flags
+    # left at the normal time / at the 2022-04-26 archive cut / at the end of the snapshots
+    for k in ("rds-ap-northeast-1|1566537770", "codedeploy-us-east-1|1499288867", "sso-us-east-1|1658178914"):
+        assert "removed_from_feed" not in built.loc[k].time_flags
+
+
+def test_informational_post(built):
+    # "Further information regarding DNS resolution": "On October 22, 2019, we detected and then
+    # mitigated a DDoS ..." posted on Oct 24 as a single update.
+    assert "informational_post" in built.loc["route53|1571877848"].time_flags
+    # single-update retroactive report with its own impact window is an incident
+    r = built.loc["transfer-us-east-1|1614879450"]
+    assert "informational_post" not in r.time_flags and r.start_time == T("2021-03-04 11:34")
