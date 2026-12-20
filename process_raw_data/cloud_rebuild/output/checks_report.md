@@ -22,7 +22,7 @@
 | aws_status_feed       |     11 |    183 |    141 |    122 |    123 |    118 |     60 |     19 |      0 |      0 |
 | azure_dashboard       |      0 |      2 |     93 |     67 |     37 |     27 |     28 |     18 |     19 |      5 |
 | azure_dashboard_cells |      0 |      6 |    371 |    217 |    174 |     44 |     57 |    255 |    173 |     33 |
-| azure_incidents       |      0 |     13 |    104 |     80 |     47 |     35 |     32 |     21 |     25 |      6 |
+| azure_incidents       |      0 |     13 |    103 |     78 |     46 |     35 |     28 |     21 |     25 |      6 |
 | azure_pir_history     |      0 |      0 |      0 |      4 |     37 |     32 |     24 |     13 |     14 |      4 |
 | azure_status_history  |      0 |     13 |     89 |     63 |     14 |      0 |      0 |      0 |     15 |      5 |
 | gcp_status_feed       |      6 |     70 |     96 |    144 |    149 |    145 |    204 |    339 |    163 |     19 |
@@ -115,19 +115,19 @@
 |   year |   incidents |   no_start |   no_end |   flagged |   dur_median_h |   dur_gt_7d |   with_region |
 |-------:|------------:|-----------:|---------:|----------:|---------------:|------------:|--------------:|
 |   2017 |          13 |          0 |        0 |         3 |           5.13 |           0 |             9 |
-|   2018 |         104 |          1 |        1 |        91 |           3.23 |           0 |            72 |
-|   2019 |          80 |          1 |        1 |        67 |           3.23 |           0 |            50 |
-|   2020 |          47 |          0 |        0 |        38 |           2.97 |           1 |            24 |
+|   2018 |         103 |          1 |        1 |        91 |           3.24 |           0 |            72 |
+|   2019 |          78 |          1 |        1 |        68 |           3.53 |           0 |            50 |
+|   2020 |          46 |          0 |        0 |        37 |           2.98 |           1 |            24 |
 |   2021 |          35 |          0 |        1 |        29 |           4.24 |           0 |            17 |
-|   2022 |          32 |          0 |        0 |        29 |          10.84 |           0 |            23 |
+|   2022 |          28 |          0 |        0 |        25 |           9.79 |           0 |            21 |
 |   2023 |          21 |          0 |        0 |        18 |           5.58 |           0 |            15 |
 |   2024 |          25 |          3 |        3 |        24 |           3.7  |           0 |            20 |
 |   2025 |           6 |          0 |        0 |         4 |           5.78 |           0 |             4 |
 
-- time_source: {'text': 288, 'snapshot': 70, 'none': 6}
-- location_source: {'title': 144, 'none': 122, 'dashboard_cell': 70, 'text': 28}
-- scope: {'regional': 138, 'unspecified': 122, 'multi_region': 98, 'global': 6}
-- top time_flags: {'severity_from_dashboard': 196, 'matched_by_time': 190, 'dashboard_only': 70, 'regions_from_dashboard': 48, 'banner_only': 48, 'poll_1h': 41, 'approximate': 31, 'poll_3h': 29, 'converted_tz': 12, 'year_inferred': 10}
+- time_source: {'text': 288, 'snapshot': 62, 'none': 6}
+- location_source: {'title': 144, 'none': 116, 'dashboard_cell': 68, 'text': 28}
+- scope: {'regional': 138, 'unspecified': 116, 'multi_region': 96, 'global': 6}
+- top time_flags: {'severity_from_dashboard': 200, 'matched_by_time': 196, 'dashboard_only': 62, 'regions_from_dashboard': 51, 'banner_only': 45, 'poll_1h': 37, 'approximate': 31, 'poll_3h': 25, 'converted_tz': 12, 'year_inferred': 10}
 
 #### `azure_pir_history`
 
@@ -267,11 +267,11 @@
 |    |   year | provider   |   published |   aws_health_dashboard |   aws_status_feed |   azure_dashboard |   azure_dashboard_cells |   azure_incidents |   azure_pir_history |   azure_status_history |   gcp_status_feed |
 |---:|-------:|:-----------|------------:|-----------------------:|------------------:|------------------:|------------------------:|------------------:|--------------------:|-----------------------:|------------------:|
 |  0 |   2018 | aws        |         140 |                      0 |               141 |                 0 |                       0 |                 0 |                   0 |                      0 |                 0 |
-|  1 |   2018 | azure      |         119 |                      0 |                 0 |                93 |                     371 |               104 |                   0 |                     89 |                 0 |
+|  1 |   2018 | azure      |         119 |                      0 |                 0 |                93 |                     371 |               103 |                   0 |                     89 |                 0 |
 |  2 |   2018 | gcp        |         130 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |                96 |
 |  3 |   2019 | aws        |         122 |                      0 |               122 |                 0 |                       0 |                 0 |                   0 |                      0 |                 0 |
-|  4 |   2019 | azure      |          78 |                      0 |                 0 |                67 |                     217 |                80 |                   4 |                     63 |                 0 |
+|  4 |   2019 | azure      |          78 |                      0 |                 0 |                67 |                     217 |                78 |                   4 |                     63 |                 0 |
 |  5 |   2019 | gcp        |         161 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |               144 |
 |  6 |   2020 | aws        |         118 |                      0 |               123 |                 0 |                       0 |                 0 |                   0 |                      0 |                 0 |
-|  7 |   2020 | azure      |          14 |                      0 |                 0 |                37 |                     174 |                47 |                  37 |                     14 |                 0 |
+|  7 |   2020 | azure      |          14 |                      0 |                 0 |                37 |                     174 |                46 |                  37 |                     14 |                 0 |
 |  8 |   2020 | gcp        |         151 |                      0 |                 0 |                 0 |                       0 |                 0 |                   0 |                      0 |               149 |

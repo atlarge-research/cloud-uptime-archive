@@ -79,14 +79,7 @@ def _overlap(a0, a1, b0, b1, tol=pd.Timedelta(0)):
     return (a0 <= b1 + tol) & (b0 <= a1 + tol)
 
 
-_STOP = {"azure", "rca", "pir", "issue", "issues", "and", "the", "in", "of", "for", "with", "to", "a", "on",
-         "mitigated", "investigating", "resolved", "multiple", "services", "service", "post", "incident",
-         "review", "preliminary", "final", "us", "via", "using", "impacting", "impacted", "customers",
-         "warning", "information", "critical", "non", "regional", "region", "regions", "applying", "mitigation"}
-
-
-def _words(s: str) -> set[str]:
-    return {w for w in ac.title_key(s or "").split() if w not in _STOP and len(w) > 2}
+_words = ac.words  # shared tokenizer (azure_common)
 
 
 def tids(row) -> set[str]:

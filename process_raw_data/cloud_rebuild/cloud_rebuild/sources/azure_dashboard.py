@@ -765,6 +765,14 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
         else:
             title = first["title"] if len(g) == 1 else f"{', '.join(services)} - {top}"
             desc = []
+        # banner text kept for matching with posts: the outage's banner, or (unattributed) all
+        # candidate banners with their tracking IDs
+        if banner:
+            btext, cand_tids = f"{banner['title']}\n{banner['text']}", ""
+        else:
+            cands = {k: b for r in g for k, b in (r.get("_cands") or {}).items()}
+            btext = "\n".join(f"{b['title']}\n{b['text']}" for _, b in sorted(cands.items(), key=lambda kv: str(kv[0])))
+            cand_tids = ";".join(sorted({x for k in cands for x in group_tids.get(k, [])}))
         desc.append("Dashboard cells:")
         desc += [f"- {r['service_name']}: {r['severity_raw']} in {', '.join(r['_cols'])} "
                  f"({r['start_time']:%Y-%m-%d %H:%M} - {r['end_time']:%Y-%m-%d %H:%M})" for r in g]
@@ -794,6 +802,8 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             "_rule": rule,
             "_n_services": len(services),
             "_banner_tids": ";".join([tid] + aliases) if tid else "",
+            "_cand_tids": cand_tids,
+            "_banner_text": btext,
             "_prev_snapshot": first["_prev_snapshot"],
             "_cells": ";".join(r["incident_id"] for r in g),
         })
@@ -945,6 +955,7 @@ def banner_only_outages(recs, threads, per, find, btimes, canonical, group_tids,
             "scope": "multi_region" if len(regs) > 1 else "regional" if len(regs) == 1 else "unspecified",
             "_rule": 4, "_n_services": 0,
             "_banner_tids": ";".join([tid] + aliases) if tid else "",
+            "_cand_tids": "", "_banner_text": f"{banner['title']}\n{banner['text']}",
             "_prev_snapshot": prev, "_cells": "",
         })
     return rows

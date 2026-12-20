@@ -50,7 +50,7 @@ azure,canadacentral,Canada Central,Toronto,CA-ON,CA,https://learn.microsoft.com/
 azure,canadaeast,Canada East,Quebec,CA-QC,CA,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,centralindia,Central India,Pune,IN-MH,IN,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,centralus,Central US,Iowa,US-IA,US,https://learn.microsoft.com/en-us/azure/reliability/regions-list
-azure,centraluseuap,Central US EUAP,,,US,https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
+azure,centraluseuap,Central US EUAP,,,US,https://learn.microsoft.com/en-us/dotnet/api/microsoft.azure.cosmos.regions?view=azure-dotnet
 azure,chilecentral,Chile Central,Santiago,CL-RM,CL,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,chinaeast,China East,,,CN,https://learn.microsoft.com/en-us/azure/china/overview-regions
 azure,chinaeast2,China East 2,,,CN,https://learn.microsoft.com/en-us/azure/china/overview-regions
@@ -62,7 +62,7 @@ azure,denmarkeast,Denmark East,Copenhagen,DK-84,DK,https://learn.microsoft.com/e
 azure,eastasia,East Asia,Hong Kong,,HK,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,eastus,East US,Virginia,US-VA,US,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,eastus2,East US 2,Virginia,US-VA,US,https://learn.microsoft.com/en-us/azure/reliability/regions-list
-azure,eastus2euap,East US 2 EUAP,,,US,https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
+azure,eastus2euap,East US 2 EUAP,,,US,https://learn.microsoft.com/en-us/dotnet/api/microsoft.azure.cosmos.regions?view=azure-dotnet
 azure,francecentral,France Central,Paris,FR-IDF,FR,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,francesouth,France South,Marseille,FR-PAC,FR,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,germanycentral,Germany Central,,,DE,https://learn.microsoft.com/en-us/azure/virtual-machines/regions
@@ -75,8 +75,8 @@ azure,israelcentral,Israel Central,,,IL,https://learn.microsoft.com/en-us/azure/
 azure,italynorth,Italy North,Milan,IT-25,IT,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,japaneast,Japan East,"Tokyo, Saitama",,JP,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,japanwest,Japan West,Osaka,JP-27,JP,https://learn.microsoft.com/en-us/azure/reliability/regions-list
-azure,jioindiacentral,Jio India Central,Nagpur,IN-MH,IN,https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
-azure,jioindiawest,Jio India West,Jamnagar,IN-GJ,IN,https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
+azure,jioindiacentral,Jio India Central,,,IN,https://azure.microsoft.com/en-us/explore/global-infrastructure/geographies/
+azure,jioindiawest,Jio India West,Jamnagar,IN-GJ,IN,https://learn.microsoft.com/en-us/azure/databricks/resources/supported-regions
 azure,koreacentral,Korea Central,Seoul,KR-11,KR,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,koreasouth,Korea South,Busan,KR-26,KR,https://learn.microsoft.com/en-us/azure/reliability/regions-list
 azure,malaysiawest,Malaysia West,Kuala Lumpur,MY-14,MY,https://learn.microsoft.com/en-us/azure/reliability/regions-list

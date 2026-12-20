@@ -109,6 +109,7 @@ def build_rows(best: pd.DataFrame) -> pd.DataFrame:
             lf["scope"] = "unspecified"
         if pd.isna(r.post_date):
             flags.append("no_post_date")
+        prec = ac.text_precision(tf["start_time"], tf["end_time"])
         rows.append({
             "provider": "azure",
             "source": SOURCE,
@@ -116,8 +117,8 @@ def build_rows(best: pd.DataFrame) -> pd.DataFrame:
             "title": r.title,
             "description": r.text,
             "severity": "",  # posts have no level; azure_incidents takes it from a matched dashboard outage
-            "start_precision_min": ac.text_precision(tf["start_time"], tf["end_time"])[0],
-            "end_precision_min": ac.text_precision(tf["start_time"], tf["end_time"])[1],
+            "start_precision_min": prec[0],
+            "end_precision_min": prec[1],
             "start_time": tf["start_time"],
             "end_time": tf["end_time"],
             "time_source": tf["time_source"],

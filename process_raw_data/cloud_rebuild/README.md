@@ -32,21 +32,22 @@ scripts/node4.sh pytest -q
 3. **checks** (`checks.py`): schema validation, coverage and quality per year, known incidents
    with official times (`tests/known_incidents.csv`), comparison with the published files ->
    `output/checks_report.md`.
-4. **outputs** (`outputs.py`): the release files in `output/release/` (see `RELEASE_README.md`).
+4. **outputs** (`outputs.py`): the release files in `output/release/`: per provider an incidents
+   and an impacts file (see `RELEASE_README.md`), with locations from `cloud_rebuild/data/regions.csv`.
 
 Full run (about 20 min on node4):
 
 ```sh
 scripts/node4.sh python -m cloud_rebuild inventory aws_status_feed aws_health_dashboard \
-  gcp_status_feed azure_status_history azure_pir_history azure_dashboard checks outputs
+  gcp_status_feed azure_status_history azure_pir_history azure_dashboard azure_incidents checks outputs
 ```
 
 ## Sources and output files
 
 Each source writes `output/<source>.parquet` and `output/<source>.notes.md` (rules, coverage,
-limitations). The release combines comparable sources: AWS feed + Health Dashboard ->
-`aws_incidents`, Azure history snapshots + history pulls -> `azure_status_posts`. All files share
-the schema.
+limitations). The release combines them per provider: AWS feed + Health Dashboard -> `aws_incidents`; Azure
+history snapshots + history pulls + dashboard -> `azure_incidents` (stage `azure_incidents`). All
+incident files share one schema, all impacts files another (`schema.py`).
 
 | `source` | Provider | Input | Notes |
 |---|---|---|---|

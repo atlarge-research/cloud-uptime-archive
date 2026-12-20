@@ -24,9 +24,9 @@ comparable across providers: each counts what the provider published as one inci
 | `provider`, `source` | `aws` / `azure` / `gcp`, and which input the row came from |
 | `incident_id` | Stable key (AWS: `service|post time`, GCP: incident id, Azure posts: `azure:<tracking id>`) |
 | `service_id`, `service_name`, `title`, `description` | As published by the provider (final version seen) |
-| `severity` | `informational`, `degraded` or `outage`, mapped from the provider's own level (`severity_raw`). Empty when the provider gives none (most Azure posts) |
+| `severity` | `informational`, `degraded` or `outage`, mapped from the provider's own status level (`severity_raw`). It is the provider's label, not an assessment of impact: providers sometimes label real outages as informational or degraded. Empty when the provider gives none (Azure posts without a matched dashboard outage) |
 | `start_time`, `end_time` | Impact window in UTC (see "Times") |
-| `start_precision_min`, `end_precision_min` | Resolution of the stated time in minutes: 1 when stated to the minute, 60 or 180 for Azure dashboard polling; empty when the time is a fallback (e.g. the last update, because no end was stated) |
+| `start_precision_min`, `end_precision_min` | Resolution of the time as recorded, in minutes: 1 when stated to the minute; for Azure dashboard rows the spacing of the polls that saw the status marker change (usually 60 or about 180). This is resolution, not accuracy: a stated time can still differ from the real impact, and the dashboard marker can appear well after impact began. Empty when the time is a fallback (e.g. the last update, because no end was stated) |
 | `time_source` | `text`, `feed`, `notification` (first/last update used because the text states no time) or `snapshot` (dashboard polling) |
 | `time_flags` | `;`-separated notes, e.g. `end_not_stated`, `zone_corrected`, `text_onset_earlier`, `poll_3h`, `removed_from_feed`, `possible_duplicate_of:<id>`, `dashboard_only` |
 | `first_notification`, `last_notification` | First and last provider update (UTC). `last_notification` can be months later when a post-incident report was appended |
@@ -42,12 +42,14 @@ comparable across providers: each counts what the provider published as one inci
 | `incident_id` | Key into the incidents file |
 | `service` | Service affected. For GCP this can list several products (`;`-joined), because Google does not say which product was affected in which location |
 | `region`, `metro`, `subdivision`, `country` | Region code and its location from the provider's documentation. `metro` is as specific as the provider states (a city, or only a state); use `subdivision` (ISO 3166-2, e.g. `US-VA`) to match co-located regions across providers. Empty when not documented |
-| `start_time`, `end_time`, precision, `severity` | The incident's values, except for Azure dashboard rows, which have each service's own polling interval and level |
+| `start_time`, `end_time`, precision, `severity` | The incident's values, except: Azure dashboard rows have each service's own polling interval and level, and AWS Health Dashboard rows have each service's own level (so an impact row's severity can differ from its incident's) |
 | `evidence` | How the service-region pair is known: `service_id` (AWS service key), `text`, `feed_unpaired` (GCP products and locations listed separately), `dashboard_cell` (Azure status grid), `post` (Azure post without dashboard detail) |
 
 Example (pandas): incidents touching Virginia in 2021:
 
 ```python
+import pandas as pd
+
 inc = pd.concat(pd.read_parquet(f"{p}_incidents.parquet") for p in ("aws", "gcp", "azure"))
 imp = pd.concat(pd.read_parquet(f"{p}_impacts.parquet") for p in ("aws", "gcp", "azure"))
 va = imp[(imp.subdivision == "US-VA") & (imp.start_time.dt.year == 2021)].incident_id.unique()
@@ -81,8 +83,9 @@ inc[inc.incident_id.isin(va)]
     a year in 2018, 13-37 a year in 2020-2024; the rest went only to customers' Service Health), and
     posts removed before the pulls are lost. **Counts per year reflect Azure's posting policy, not
     reliability**, and Azure counts are not comparable with AWS or GCP.
-  - Posts are matched to the outages Azure marked on its status dashboard (by tracking ID, or by time
-    and region when exactly one post fits). Matched posts keep their stated times and get the
+  - Posts are matched to the outages Azure marked on its status dashboard: by tracking ID, or by time,
+    region and shared wording when exactly one post fits. Time matches are a rule, not a certainty
+    (flag `matched_by_time`); uncertain candidates are not merged and are flagged `possible_match`. Matched posts keep their stated times and get the
     dashboard's services and regions in the impacts file; outages with no post are added as
     `dashboard_only` rows with polling precision. Incidents shown only in customers' Service Health
     are not captured.

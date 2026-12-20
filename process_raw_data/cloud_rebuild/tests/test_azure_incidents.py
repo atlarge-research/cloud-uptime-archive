@@ -108,3 +108,135 @@ def test_several_candidates_give_possible_match():
     pm, om, possible = ai.match(posts, o1)
     oid = o1["incident_id"].iloc[0]
     assert oid not in om and possible[oid] == ["azure:SM79-F88", "azure:TWIN-000"]
+
+
+# ---- final phase-2 review: real snapshots in tests/fixtures/azure_incidents ----
+FXI = Path(__file__).parent / "fixtures" / "azure_incidents"
+
+
+def _hist_posts(*names):
+    from cloud_rebuild.sources import azure_status_history as ash
+    from cloud_rebuild.sources import azure_common as ac
+    items = []
+    for n in names:
+        for it in ac.parse_history_html((FXI / n).read_text(encoding="utf-8")):
+            items.append(ash.item_dict(it))
+    incs = [{"first_seen": pd.Timestamp("2019-01-01", tz="UTC"), "last_seen": pd.Timestamp("2019-01-01", tz="UTC"),
+             "n_snapshots": 1, "tids": {it["tid"]} - {""}, "titles": [it["title"]], "item": it, "versions": []} for it in items]
+    df = ash.build_rows(incs)
+    df["_tracking_id"] = df["_tracking_id"].fillna("")
+    return df
+
+
+def _pir_post(name):
+    best = pir.dedup(pd.concat([pir.load_posts(FXP)], ignore_index=True))
+    from cloud_rebuild.sources import azure_common as ac
+    it = ac.parse_history_html((FXI / name).read_text(encoding="utf-8"))[0]
+    row = best.iloc[[0]].copy()
+    for f in ("post_date", "title", "tracking_id", "text", "layout"):
+        row[f] = [getattr(it, f)]
+    row["key"] = it.tracking_id
+    row["date_flags"] = [[]]
+    df = pir.build_rows(row)
+    return df
+
+
+def _dash_seq(*snaps):
+    import importlib, test_azure_dashboard as tad
+    tad.FX = FXI  # fixtures of this module
+    try:
+        return _dash([(s, f"dash_{s.replace('-', '').replace(' ', 'T').replace(':', '')}") for s in snaps])
+    finally:
+        tad.FX = Path(__file__).parent / "fixtures" / "azure_dashboard"
+
+
+def _build(posts, outs, imps):
+    from cloud_rebuild.sources import azure_common as ac
+    dash = pd.concat(outs, ignore_index=True)
+    for c in ("_banner_tids", "_cand_tids", "_banner_text"):
+        dash[c] = dash[c].fillna("")
+    post_imp = schema.conform(ac.post_impacts(schema.conform(posts)), schema.IMPACT_COLUMNS)
+    df, imp, stats = ai.build(posts, dash, pd.concat(imps, ignore_index=True), post_imp)
+    out = schema.conform(df)
+    assert schema.validate(out) == []
+    imp = schema.conform(imp, schema.IMPACT_COLUMNS)
+    assert schema.validate_impacts(imp, out) == []
+    return df, imp
+
+
+def test_blocker_banner_with_later_onset_and_other_cause_not_absorbed():
+    # 1V2C-NZ0 (VM / Databricks, 10-29 23:40 - 10-30 06:15) must not get the West Europe Storage
+    # outage of 10-30 12:00 ("Starting at 10:17 UTC ... caused by an underlying Storage incident");
+    # that outage belongs to GKXC-PP8 "RCA - Storage - West Europe" (10:17 - 13:52)
+    posts = _hist_posts("hist_20191110.html")
+    c, o, i = _dash_seq("2019-10-30 11:00:01", "2019-10-30 12:00:01", "2019-10-30 13:00:01", "2019-10-30 14:00:01",
+                        "2019-10-30 15:00:01")
+    df, imp = _build(posts, [o], [i])
+    by = df.set_index("title")
+    vm = by.loc["RCA - Virtual Machines and Azure Databricks"]
+    assert "dashboard_outage:" not in vm["time_flags"] and "westeurope" not in vm["regions"]
+    st = df[(df["title"] == "RCA - Storage - West Europe") & (df["start_time"] == ts("2019-10-30 10:17"))].iloc[0]
+    assert f"dashboard_outage:{o['incident_id'].iloc[0]}" in st["time_flags"]
+    # evidence: the onset after the VM post ended disqualifies it
+    p1 = posts[posts["title"] == "RCA - Virtual Machines and Azure Databricks"].iloc[0].to_dict()
+    assert ai.evidence(p1, o.iloc[0].to_dict())[1] == "onset_outside_post_window"
+    # with only the first, generic banner version ("West Europe - Investigating", no onset), the
+    # outage's Virtual Machines cell (a downstream service) is still no evidence for the VM post
+    c, o, i = _dash_seq("2019-10-30 11:00:01", "2019-10-30 12:00:01", "2019-10-30 15:00:01")
+    assert ai.evidence(p1, o.iloc[0].to_dict())[0] < 1
+
+
+def test_banner_body_evidence_matches():
+    # Active Advisory banner body: "App Services service management operations ... starting 20:00 UTC"
+    posts = _hist_posts("hist_20180126.html")
+    c, o, i = _dash_seq("2018-01-23 19:00:01", "2018-01-23 20:00:01", "2018-01-23 21:00:01")
+    df, imp = _build(posts, [o], [i])
+    r = df[df["incident_id"] == "azure:2018-01-23:app-service-service-management-issues"].iloc[0]
+    assert "matched_by_time" in r["time_flags"] and not (df["source"] == "azure_dashboard").any()
+    # "Intermittent login issues" banner: "logging into the Azure Portal with a Microsoft account"
+    posts = _hist_posts("hist_20190805.html")
+    c, o, i = _dash_seq("2019-07-30 21:00:01", "2019-07-30 22:00:01", "2019-07-30 23:00:01")
+    df, imp = _build(posts, [o], [i])
+    assert "matched_by_time" in df.iloc[0]["time_flags"] and len(df) == 1
+
+
+def test_declared_tracking_ids_join_the_three_cloud_outages():
+    # 2022-11-02 Key Vault: banners YTGZ-1Z8 (Public), 7LHZ-1S0 (Gov), YTHP-180 (China); the PIR
+    # YTGZ-1Z8 declares all three IDs for this incident
+    post = _pir_post("YTGZ-1Z8.html")
+    assert ai.declared_ids(post.iloc[0]["description"]) >= {"YTGZ-1Z8", "7LHZ-1S0", "YTHP-180"}
+    post["_tracking_id"] = "YTGZ-1Z8"
+    c, o, i = _dash_seq("2022-11-02 12:00:01", "2022-11-02 15:00:01", "2022-11-02 18:00:02", "2022-11-02 21:00:01")
+    df, imp = _build(post, [o], [i])
+    assert list(df["incident_id"]) == ["azure:YTGZ-1Z8"]  # no dashboard-only Key Vault rows left
+    r = df.iloc[0]
+    assert {"usgovvirginia", "chinanorth3", "westeurope"} <= set(r["regions"].split(";"))
+    assert ai.post_clouds(r) >= {"public", "gov", "china"}
+
+
+def test_matched_banner_without_cells_is_metadata_only():
+    # Cognitive Services 2019-04-12: post regions West Europe + West Central US; the banner-only outage
+    # (11:00 - 12:00) is recorded but does not replace the post's impact rows, regions or times
+    posts = _hist_posts("hist_20190420.html")
+    c, o, i = _dash_seq("2019-04-12 10:00:01", "2019-04-12 11:00:01", "2019-04-12 12:00:01")
+    assert (o["_rule"] == 4).all()
+    df, imp = _build(posts, [o], [i])
+    r = df.iloc[0]
+    assert "dashboard_outage:" in r["time_flags"] and r["regions"] == "westeurope;westcentralus"
+    assert set(imp["evidence"]) == {"post"} and sorted(imp["region"]) == ["westcentralus", "westeurope"]
+    assert imp["start_time"].min() == r["start_time"] and imp["end_time"].max() == r["end_time"]  # the post's own window
+
+
+def test_alias_pointing_to_two_posts_attaches_to_neither():
+    posts = _posts()
+    a = posts[posts["incident_id"] == "azure:SM79-F88"].iloc[0]
+    b = posts[posts["incident_id"] == "azure:ZLXD-HT8"].iloc[0]
+    c1, o1, i1 = _dash([("2020-09-28 22:00:01", "s6_20180406T130001"), ("2020-09-29 00:00:01", "dash_20200929T000001"),
+                        ("2020-09-29 01:00:01", "s6_20180406T130001")])
+    o1 = o1.copy()
+    o1["_banner_tids"] = "SM79-F88;ZLXD-HT8"  # one outage, an alias that is another post's own ID
+    o1["_cand_tids"], o1["_banner_text"] = "", ""
+    pm, om, possible = ai.match(posts, o1)
+    oid = o1["incident_id"].iloc[0]
+    assert oid not in om and not pm.get(a["incident_id"]) and not pm.get(b["incident_id"])
+    assert possible[oid] == ["azure:SM79-F88", "azure:ZLXD-HT8"]
