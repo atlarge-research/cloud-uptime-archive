@@ -105,3 +105,10 @@ start_from_first_notification 2, recurrence_envelope 1, no_time_in_text 1, unrel
   (feed: peak over snapshots; 1 of 64 overlapping events differs), HD impacts add the impacted
   services, and
   the 2024-04-11..2024-05-27 gap.
+
+## Phase 3: review_url and source_id
+- `review_url` from the raw `event_log` messages (the `<a href>` is kept there; `description` is plain text).
+  1 event: multipleservices-us-east-1|1686683280 (061323, Lambda 2023-06-13; added 2023-10-20).
+  The Kinesis 2024-07-30 event (multipleservices-us-east-1|1722379253) has no link in the 2025may27 pull,
+  although the official PES 073024 exists.
+- Impacts: `source_id` = the HD key (also for the impacted-service rows).

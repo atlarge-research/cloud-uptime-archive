@@ -50,7 +50,7 @@ azure_pir_history / azure_dashboard. See the three source notes for parsing rule
 ## Result
 - 356 incidents: 199 azure_status_history, 95 azure_pir_history, 62 azure_dashboard (dashboard-only,
   45 of them banner-only).
-- azure_impacts: 4582 rows (4361 dashboard_cell, 221 post); 243 with region "" (non-regional columns or
+- azure_impacts: 4589 rows (4368 dashboard_cell, 221 post); 250 with region "" (non-regional columns or
   no region stated), 221 with service "".
 - Posts with a dashboard outage: 220 of 294 (26 by tracking ID, 194 by time only); 200 of them with
   cells (the others matched only banner-only outages: metadata). 234 of 296 dashboard outages are
@@ -91,6 +91,16 @@ under tracking ID in the overall 26 and under time in the table, hence the small
   NMB2-ND0, MFA 2018-11-19 and DNS 2019-05-02 by time. DNS 2019-05-02 has no regions in the post and
   takes the Network Infrastructure outage's 32 marked regions (`regions_from_dashboard`; the post
   describes a global DNS problem).
+
+## Phase 3: review_url, source_id
+- `review_url` comes from the post (see the source notes); dashboard-only rows have "". 204 of 356
+  incidents have a review (82 with the generic history-page link, no `preliminary_review` left). By start
+  year: 2017: 8, 2018: 41, 2019: 51, 2020: 28, 2021: 22, 2022: 21, 2023: 13, 2024: 15, 2025: 4. An
+  Azure incident row is already one event (posts and their dashboard outages are merged here), so no
+  further grouping is done for phase 3.
+- azure_impacts `source_id`: the service incident (cell) id for dashboard_cell rows, the post id for post
+  rows, the dashboard outage id for banner-only rows. Never empty; 4589 rows (4368 dashboard_cell, 221
+  post) after the per-cell split of impact rows.
 
 ## Caveats
 - Count events with care: Azure's own twin posts (4LRL-V8G / 4VWK-LPZ, 8V39-P9Z / PKJ8-TTZ) stay two

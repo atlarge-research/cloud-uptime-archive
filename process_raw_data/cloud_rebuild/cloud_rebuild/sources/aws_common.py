@@ -207,7 +207,8 @@ def impacts(incidents, extra: dict | None = None):
 
     rows = []
     for r in incidents.itertuples(index=False):
-        base = dict(provider="aws", incident_id=r.incident_id, start_time=r.start_time, end_time=r.end_time,
+        base = dict(provider="aws", incident_id=r.incident_id, source_id=r.incident_id,
+                    start_time=r.start_time, end_time=r.end_time,
                     start_precision_min=r.start_precision_min, end_precision_min=r.end_precision_min)
         seen = set()
 
@@ -226,6 +227,48 @@ def impacts(incidents, extra: dict | None = None):
         for key, sev_raw in (extra or {}).get(r.incident_id, []):
             add(service_base(key), service_region(key), sev_raw or r.severity_raw, "service_id")
     return pd.DataFrame(rows)
+
+
+# --------------------------------------------------------------------------- post-event summaries
+
+PES_LINK_RE = re.compile(r"aws\.amazon\.com/message/([0-9A-Za-z-]+)")
+# Official list (https://aws.amazon.com/premiumsupport/technology/pes/, read 2025-12): the PES
+# whose event falls in the archive period (2016-11 .. 2025-05), id -> event date.
+OFFICIAL_PES = {
+    "41926": "2017-02-28", "74876-2": "2018-11-22", "56489": "2019-08-23", "11201": "2020-11-25",
+    "17908": "2021-09-02", "12721": "2021-12-07", "061323": "2023-06-13", "073024": "2024-07-30",
+}
+
+
+# Region and service named in each official PES title (service "" = "AWS Service Event").
+PES_META = {
+    "41926": ("us-east-1", "s3"), "74876-2": ("ap-northeast-2", "ec2"), "56489": ("ap-northeast-1", "ec2"),
+    "11201": ("us-east-1", "kinesis"), "17908": ("ap-northeast-1", "directconnect"), "12721": ("us-east-1", ""),
+    "061323": ("us-east-1", "lambda"), "073024": ("us-east-1", "kinesis"),
+}
+
+
+def review_url(texts) -> tuple[str, list[str]]:
+    """review_url from aws.amazon.com/message/<id>/ links in raw texts (HTML or plain).
+    Returns (url or "", flags). Several distinct links -> the first, flag several_review_links."""
+    ids = list(dict.fromkeys(i for t in texts for i in PES_LINK_RE.findall(t or "")))
+    if not ids:
+        return "", []
+    return f"https://aws.amazon.com/message/{ids[0]}/", (["several_review_links"] if len(ids) > 1 else [])
+
+
+def pes_id(url: str) -> str:
+    m = PES_LINK_RE.search(url or "")
+    return m.group(1) if m else ""
+
+
+def check_pes(urls) -> dict:
+    """Which official PES of the archive period are linked by at least one incident.
+    A linked id matches an official one if equal or a prefix of it ("74876" -> "74876-2")."""
+    linked = {pes_id(u) for u in urls if u}
+    found = {k: sorted(x for x in linked if x == k or k.startswith(x + "-")) for k in OFFICIAL_PES}
+    return {"found": {k: v for k, v in found.items() if v}, "missing": [k for k, v in found.items() if not v],
+            "not_official": sorted(x for x in linked if not any(x == k or k.startswith(x + "-") for k in OFFICIAL_PES))}
 
 
 # --------------------------------------------------------------------------- text helpers

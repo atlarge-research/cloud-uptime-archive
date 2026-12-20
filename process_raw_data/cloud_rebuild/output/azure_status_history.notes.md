@@ -128,6 +128,22 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
 - `output/azure_status_history_impacts.parquet`: one row per post region (region "" when none), service "" (posts have
   no service field), the post's times and precision, evidence `post`. 285 rows.
 
+## Phase 3: review_url, source_id
+- `review_url`: a post is a post-incident review when its title says so ("RCA - ...", "Post Incident
+  Review (PIR) - ...", "Preliminary PIR", "... - Preliminary RCA") or it has the PIR section "What went
+  wrong and why?" (`azure_common.review_info`). review_url =
+  `https://azure.status.microsoft/en-us/status/history/?trackingId=<ID>` when the post has a tracking
+  ID, else the history page itself (flag `review_url_generic`: old posts without an ID are no longer
+  listed there, the review text is in `description`). A final title that is still preliminary gets
+  `preliminary_review` (0 rows: every preliminary review in the archive was later replaced by its final
+  version, which is what the row keeps). Status updates ("... - Mitigated", "Active - ...") get "".
+- 127 of 199 posts are reviews (82 with the generic link). By start year: 2017: 8, 2018: 41, 2019: 51, 2020: 10, 2024: 13, 2025: 4.
+- Spot check (10 random reviews in azure_incidents): all are RCAs / PIRs with root cause and next
+  steps (e.g. BS81-390, ZLXD-HT8, YKDK-TT8, CNF4-N_0 with tracking-ID links; 2018 RCAs "Networking - UK
+  West", "Storage - North Central US" with the generic link). 4 reviews are found by text only ("... -
+  RCA" titles, and one "Mitigated - ..." statement with a "What went wrong and why?" section).
+- Impacts: `source_id` = the post id (`azure:<id>`) on every row of this file.
+
 ## Limitations
 - Only what the page showed while snapshotted (old site ~90 days, so nothing is lost at hourly cadence).
 - Without tracking IDs, a post re-created with a new title, a new date and an unrelated-looking window

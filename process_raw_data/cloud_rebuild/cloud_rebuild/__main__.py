@@ -12,6 +12,7 @@ STAGES = {
     "azure_dashboard": "cloud_rebuild.sources.azure_dashboard",
     "gcp_status_feed": "cloud_rebuild.sources.gcp_status_feed",
     "azure_incidents": "cloud_rebuild.sources.azure_incidents",
+    "aws_events": "cloud_rebuild.sources.aws_events",
     "checks": "cloud_rebuild.checks",
     "outputs": "cloud_rebuild.outputs",
 }

@@ -39,6 +39,9 @@ SEVERITY = {"low": "informational", "medium": "degraded", "high": "outage"}
 DUP_TITLE_SIMILARITY = 0.9
 DUP_START_WINDOW = pd.Timedelta(hours=24)
 DUP_TOUCH = pd.Timedelta(hours=1)
+# possible_duplicate_of pairs that are joined into one event ("strong" duplicates).
+DUP_STRONG_SIMILARITY = 0.95
+DUP_STRONG_START = pd.Timedelta(hours=3)
 
 
 def _scan(sha: str) -> list[tuple]:
@@ -190,6 +193,19 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         if not loc["location_raw"]:
             loc["location_raw"] = "Global:" if glob == "title" else "globally (text)"
 
+    # Post-incident review: an update with an 'Incident Report' / 'ISSUE SUMMARY' heading
+    # (full), or only a 'Mini Incident Report' (flag mini_review).
+    # If the report is posted on another incident ('For a full Incident Report, please refer to
+    # <url>'), review_url is that incident's URL (flag review_elsewhere).
+    review = gc.review_kind(rec)
+    review_url = gc.status_url(rec.get("id") or key) if review else ""
+    if not review and (rl := gc.review_link(rec)):
+        review = rl[1]
+        review_url = gc.status_url(rl[0])
+        flags.append("review_elsewhere")
+    if review == "mini":
+        flags.append("mini_review")
+
     service_name = (rec.get("service_name") or "").strip()
     products = [p.get("title", "").strip() for p in rec.get("affected_products") or []]
     if service_name == "Multiple Products" and products:
@@ -203,6 +219,7 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "service_name": service_name,
         "title": title,
         "description": desc,
+        "review_url": review_url,
         "severity_raw": str(rec.get("severity") or ""),
         "severity": SEVERITY.get(str(rec.get("severity") or "").lower(), ""),
         "start_time": start,
@@ -227,6 +244,7 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "_onset": onset[0] if onset else pd.NaT,
         "_onset_raw": onset[1] if onset else "",
         "_links": gc.linked_incidents(rec),
+        "_redirects": gc.redirect_links(rec),
         "_products": list(dict.fromkeys(p for p in products if p)) or ([service_name] if service_name else [""]),
     }
 
@@ -299,6 +317,10 @@ def build_from_docs(docs: list[tuple], pull_locs: dict | None = None, impacts: b
                 records[link.get(k, k)] = r
     df = build(vers, scans, records, link, pull_locs or {})
     inc = schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+    if impacts == "events":
+        ev, ev_imp = build_events(df, build_impacts(df), link)
+        return (schema.conform(ev).sort_values(["start_time", "incident_id"]).reset_index(drop=True),
+                schema.conform(ev_imp, schema.IMPACT_COLUMNS))
     return (inc, build_impacts(df)) if impacts else inc
 
 
@@ -318,12 +340,129 @@ def build_impacts(df: pd.DataFrame) -> pd.DataFrame:
         evidence = "text" if r.location_source == "text" and regions != [""] else "feed_unpaired"
         service = ";".join(sorted({p for p in products if p}))
         for reg in regions:
-            rows.append({"provider": "gcp", "incident_id": r.incident_id, "service": service, "region": reg,
+            rows.append({"provider": "gcp", "incident_id": r.incident_id, "source_id": r.incident_id,
+                         "service": service, "region": reg,
                          "start_time": r.start_time, "end_time": r.end_time,
                          "start_precision_min": r.start_precision_min, "end_precision_min": r.end_precision_min,
                          "severity": r.severity, "severity_raw": r.severity_raw, "evidence": evidence})
     imp = schema.conform(pd.DataFrame(rows), schema.IMPACT_COLUMNS)
-    return imp.drop_duplicates(["incident_id", "service", "region", "start_time"]).reset_index(drop=True)
+    return imp.drop_duplicates(["incident_id", "source_id", "service", "region", "start_time"]).reset_index(drop=True)
+
+
+SEV_ORDER = {"": 0, "informational": 1, "degraded": 2, "outage": 3}
+
+
+def event_groups(df: pd.DataFrame, link: dict) -> tuple[dict, dict]:
+    """Group posts into events: (post id -> event id, event id -> member ids).
+
+    Edges: explicit same-event links (gc.redirect_links: 'linked to a single Google incident ...
+    please visit <url>', 'For regular status updates, please follow <url>', 'Incident Report ...
+    <url>', ...) and strong duplicates: possible_duplicate_of pairs whose titles have similarity
+    >= DUP_STRONG_SIMILARITY with starts <= DUP_STRONG_START apart, or identical start and end.
+    Connected posts form one event. The primary post (the event row) is the one most others
+    point to; ties: earliest start, then incident_id.
+    """
+    ids = list(df["incident_id"])
+    idset = set(ids)
+    parent = {i: i for i in ids}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    indeg = defaultdict(int)
+    edges = []
+    for key, reds in zip(df["incident_id"], df["_redirects"]):
+        for t in reds or []:
+            t = link.get(t, t)
+            if t in idset and t != key:
+                edges.append((key, t, "link"))
+    by_id = df.set_index("incident_id")
+    for key, flags in zip(df["incident_id"], df["time_flags"]):
+        for f in flags.split(";"):
+            if not f.startswith("possible_duplicate_of:"):
+                continue
+            o = f.split(":", 1)[1]
+            a, b = by_id.loc[key], by_id.loc[o]
+            sim = SequenceMatcher(None, a.title.lower().strip(), b.title.lower().strip()).ratio()
+            same_times = a.start_time == b.start_time and (a.end_time == b.end_time or (pd.isna(a.end_time) and pd.isna(b.end_time)))
+            if (sim >= DUP_STRONG_SIMILARITY and abs(a.start_time - b.start_time) <= DUP_STRONG_START) or same_times:
+                edges.append((key, o, "duplicate"))
+    for a, b, _ in edges:
+        indeg[b] += 1
+        parent[find(a)] = find(b)
+    comps = defaultdict(list)
+    for i in ids:
+        comps[find(i)].append(i)
+    start = dict(zip(df["incident_id"], df["start_time"]))
+    event_of, members = {}, {}
+    for comp in comps.values():
+        prim = min(comp, key=lambda i: (-indeg[i], start[i], i))
+        members[prim] = sorted(comp, key=lambda i: (start[i], i))
+        for i in comp:
+            event_of[i] = prim
+    kinds = defaultdict(int)
+    for _, _, k in edges:
+        kinds[k] += 1
+    print(f"event edges: {dict(kinds)}; posts {len(ids)} -> events {len(members)}")
+    return event_of, members
+
+
+def build_events(df: pd.DataFrame, imp: pd.DataFrame, link: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """One row per event (the primary post, widened to its members) + member impacts."""
+    event_of, members = event_groups(df, link)
+    by_id = df.set_index("incident_id", drop=False)
+    rows = []
+    for prim, mem in members.items():
+        p = by_id.loc[prim].to_dict()
+        if len(mem) > 1:
+            g = by_id.loc[mem]
+            p["start_time"] = g["start_time"].min()
+            p["end_time"] = g["end_time"].max() if g["end_time"].notna().all() else (
+                g["end_time"].max() if pd.notna(p["end_time"]) else pd.NaT)
+            for c, f in (("first_notification", "min"), ("first_seen", "min"),
+                         ("last_notification", "max"), ("last_seen", "max")):
+                p[c] = getattr(g[c], f)()
+            regions = sorted({x for r in g["regions"] for x in r.split(";") if x})
+            p["regions"] = ";".join(regions)
+            if not by_id.loc[prim, "regions"] and regions:
+                p["location_source"] = next(ls for ls, r in zip(g["location_source"], g["regions"]) if r)
+            raws = [x for x in dict.fromkeys(g["location_raw"]) if x]
+            p["location_raw"] = " | ".join(raws)
+            if (g["scope"] == "global").any():
+                p["scope"] = "global"
+            elif len(regions) > 1 or (g["scope"] == "multi_region").any():
+                p["scope"] = "multi_region"
+            elif len(regions) == 1:
+                p["scope"] = "regional"
+            prods = list(dict.fromkeys(x.strip() for n in g["service_name"] for x in n.split(";") if x.strip()))
+            p["service_name"] = "; ".join(prods)
+            p["service_id"] = ";".join(dict.fromkeys(x for x in g["service_id"] if x))
+            top = g.loc[g["severity"].map(SEV_ORDER).idxmax()]
+            p["severity"], p["severity_raw"] = top["severity"], top["severity_raw"]
+            # review: a full report if any member has one (primary first), else a mini report
+            cand = [(m, by_id.loc[m, "review_url"], "mini_review" in by_id.loc[m, "time_flags"].split(";"))
+                    for m in [prim] + [x for x in mem if x != prim] if by_id.loc[m, "review_url"]]
+            best = next((c for c in cand if not c[2]), cand[0] if cand else None)
+            p["review_url"] = best[1] if best else ""
+            fl = [f for f in str(p["time_flags"]).split(";") if f and f not in ("mini_review", "review_elsewhere")]
+            if best and best[2]:
+                fl.append("mini_review")
+            if best and best[0] != prim:
+                fl.append("review_on_member")
+            p["time_flags"] = ";".join(fl)
+            for c in ("start_precision_min", "end_precision_min"):
+                vals = g[c].dropna()
+                p[c] = vals.max() if len(vals) == len(g) else pd.NA
+        flags = [f for f in str(p["time_flags"]).split(";") if f]
+        p["time_flags"] = ";".join(flags + [f"posts:{len(mem)}"])
+        rows.append(p)
+    ev = pd.DataFrame(rows)
+    ev_imp = imp.copy()
+    ev_imp["incident_id"] = ev_imp["source_id"].map(event_of)
+    return ev, ev_imp
 
 
 def _add_flag(df: pd.DataFrame, i, flag: str) -> None:
@@ -433,6 +572,22 @@ def summarize_impacts(df: pd.DataFrame, imp: pd.DataFrame) -> None:
           + "; distinct regions: " + str(imp["region"].nunique()))
 
 
+def summarize_events(df: pd.DataFrame, ev: pd.DataFrame) -> None:
+    y, ey = df["start_time"].dt.year, ev["start_time"].dt.year
+    rv = ev["review_url"] != ""
+    t = pd.DataFrame({"posts": y.value_counts(), "events": ey.value_counts(),
+                      "multi_post_events": (ev["time_flags"].str.extract(r"posts:(\d+)")[0].astype(int) > 1).groupby(ey).sum(),
+                      "posts_with_review": (df["review_url"] != "").groupby(y).sum(),
+                      "events_with_review": rv.groupby(ey).sum(),
+                      "events_mini_only": (rv & ev["time_flags"].str.contains("mini_review")).groupby(ey).sum()}
+                     ).fillna(0).astype(int).sort_index()
+    print("posts -> events per year:\n" + t.to_string())
+    n = ev["time_flags"].str.extract(r"posts:(\d+)")[0].astype(int)
+    print("posts per event: " + str(n.value_counts().sort_index().to_dict()))
+    for r in ev[n > 1].assign(n=n[n > 1]).sort_values("n", ascending=False).head(12).itertuples():
+        print(f"  {r.incident_id} posts={r.n} {r.start_time:%Y-%m-%d %H:%M} {r.title[:70]}")
+
+
 def run() -> pd.DataFrame:
     vers = inventory.versions("gcp", FILE)
     with ProcessPoolExecutor(max_workers=config.WORKERS) as pool:
@@ -449,6 +604,7 @@ def run() -> pd.DataFrame:
     df = build(vers, scans, records, link, load_pull_locations())
     text_window_stats(df)
     imp = build_impacts(df)
+    pre = df
     df = schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
     problems = schema.validate(df)
     assert problems == [], problems
@@ -460,4 +616,13 @@ def run() -> pd.DataFrame:
     imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summarize(df)
     summarize_impacts(df, imp)
+    ev, ev_imp = build_events(pre, imp, link)
+    ev = schema.conform(ev).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+    assert (p := schema.validate(ev)) == [], p
+    ev_imp = schema.conform(ev_imp, schema.IMPACT_COLUMNS).sort_values(
+        ["start_time", "incident_id", "source_id", "region"]).reset_index(drop=True)
+    assert (p := schema.validate_impacts(ev_imp, ev)) == [], p
+    ev.to_parquet(config.OUTPUT / "gcp_events.parquet", index=False)
+    ev_imp.to_parquet(config.OUTPUT / "gcp_events_impacts.parquet", index=False)
+    summarize_events(df, ev)
     return df

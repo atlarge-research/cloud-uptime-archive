@@ -110,12 +110,15 @@ def build_rows(best: pd.DataFrame) -> pd.DataFrame:
         if pd.isna(r.post_date):
             flags.append("no_post_date")
         prec = ac.text_precision(tf["start_time"], tf["end_time"])
+        review_url, rflags = ac.review_info(r.title, r.text, r.tracking_id)
+        flags += rflags
         rows.append({
             "provider": "azure",
             "source": SOURCE,
             "incident_id": f"azure:{r.key}",
             "title": r.title,
             "description": r.text,
+            "review_url": review_url,
             "severity": "",  # posts have no level; azure_incidents takes it from a matched dashboard outage
             "start_precision_min": prec[0],
             "end_precision_min": prec[1],

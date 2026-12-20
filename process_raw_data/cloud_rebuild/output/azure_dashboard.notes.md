@@ -159,6 +159,13 @@ Cannot conclude:
   evidence `post`. 4437 rows (4361 dashboard_cell, 76 post).
 - The combined Azure release file is azure_incidents / azure_impacts (see azure_incidents.notes.md).
 
+## Phase 3: source_id
+- azure_dashboard_impacts: `source_id` = the service incident (cell) id
+  (`azure-dashboard-cell:<service>:<start>`) for dashboard_cell rows, the outage id for banner-only rows.
+  Rows are per service incident and region (two service incidents of one service in one outage, e.g.
+  after the cloud split, stay apart): 4444 rows (4368 dashboard_cell, 76 post). Dashboard rows have no
+  review_url (review_url "").
+
 ## Limitations
 - Shows what Azure chose to mark on the public dashboard; many incidents were communicated only via
   Service Health, especially 2021-2022.

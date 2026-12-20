@@ -372,12 +372,15 @@ def build_rows(incs: list[dict], source: str = SOURCE) -> pd.DataFrame:
             desc += "\n\nSuperseded notice: " + nt
         base = tid or f"{it['post_date']}:{_slug(ac.title_key(it['title']))}"
         prec = ac.text_precision(tf["start_time"], tf["end_time"])
+        review_url, rflags = ac.review_info(it["title"], it["text"], tid)
+        flags += rflags
         rows.append({
             "provider": "azure",
             "source": source,
             "incident_id": f"azure:{base}",
             "title": it["title"],
             "description": desc,
+            "review_url": review_url,
             "severity": "",  # posts have no level; azure_incidents takes it from a matched dashboard outage
             "start_precision_min": prec[0],
             "end_precision_min": prec[1],

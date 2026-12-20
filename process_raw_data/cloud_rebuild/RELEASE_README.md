@@ -9,13 +9,28 @@ per source are in `process_raw_data/cloud_rebuild/output/*.notes.md`.
 
 | File | One row per |
 |---|---|
-| `aws_incidents.parquet` | AWS post (old Service Health Dashboard to Apr 2023, then the AWS Health Dashboard). One large event can have several posts, one per service |
-| `gcp_incidents.parquet` | Incident on the Google Cloud status page |
-| `azure_incidents.parquet` | Post on Azure's public status history, plus outages seen only on the Azure status dashboard (flag `dashboard_only`) |
-| `<provider>_impacts.parquet` | Incident x service x region, keyed by `incident_id`. Every incident has at least one row |
+| `aws_incidents.parquet` | AWS event (old Service Health Dashboard to Apr 2023, then the AWS Health Dashboard). The old dashboard posted once per service; those posts are grouped into events |
+| `gcp_incidents.parquet` | Google Cloud event. Posts that Google itself links to one parent incident are joined |
+| `azure_incidents.parquet` | Azure event: a post on Azure's public status history, or an outage seen only on the Azure status dashboard (flag `dashboard_only`) |
+| `<provider>_impacts.parquet` | Event x original post x service x region, keyed by `incident_id`; `source_id` is the original post. Every incident has at least one row |
 
-Count incidents from the incidents files, never from the impacts files. Incident counts are not
-comparable across providers: each counts what the provider published as one incident.
+One incident row is one event for every provider. Count events from the incidents files, never from
+the impacts files.
+
+### Comparing providers
+
+Each provider decides what it posts publicly and how it labels severity, and both changed over time
+(GCP added low-severity posts in 2022; Azure posted far fewer incidents publicly after 2019). So:
+
+- `severity` is the provider's own label, mapped to a common scale. It is not an assessment of
+  impact, and the labels are not equivalent across providers (AWS labels most incidents
+  informational, including real outages).
+- Raw counts per provider or per year mostly reflect posting policy, not reliability.
+- The most comparable subset is the most severe events: those with a published post-incident
+  review (`review_url` not empty). Even there the thresholds differ a lot: AWS published about one
+  post-event summary a year, Google 15-60 incident reports a year (`mini_review` marks the short
+  ones), Azure 13-50 RCAs/PIRs a year. Compare such events by what happened (duration, regions,
+  services), not by how many there are.
 
 ## Incident columns
 
@@ -24,6 +39,7 @@ comparable across providers: each counts what the provider published as one inci
 | `provider`, `source` | `aws` / `azure` / `gcp`, and which input the row came from |
 | `incident_id` | Stable key (AWS: `service|post time`, GCP: incident id, Azure posts: `azure:<tracking id>`) |
 | `service_id`, `service_name`, `title`, `description` | As published by the provider (final version seen) |
+| `review_url` | Link to the provider's post-incident review (AWS post-event summary, Google incident report, Azure RCA/PIR); empty if none was found |
 | `severity` | `informational`, `degraded` or `outage`, mapped from the provider's own status level (`severity_raw`). It is the provider's label, not an assessment of impact: providers sometimes label real outages as informational or degraded. Empty when the provider gives none (Azure posts without a matched dashboard outage) |
 | `start_time`, `end_time` | Impact window in UTC (see "Times") |
 | `start_precision_min`, `end_precision_min` | Resolution of the time as recorded, in minutes: 1 when stated to the minute; for Azure dashboard rows the spacing of the polls that saw the status marker change (usually 60 or about 180). This is resolution, not accuracy: a stated time can still differ from the real impact, and the dashboard marker can appear well after impact began. Empty when the time is a fallback (e.g. the last update, because no end was stated) |
@@ -40,9 +56,10 @@ comparable across providers: each counts what the provider published as one inci
 | Column | Meaning |
 |---|---|
 | `incident_id` | Key into the incidents file |
+| `source_id` | The original post or record the row comes from (e.g. one AWS per-service post, or one Azure dashboard cell) |
 | `service` | Service affected. For GCP this can list several products (`;`-joined), because Google does not say which product was affected in which location |
 | `region`, `metro`, `subdivision`, `country` | Region code and its location from the provider's documentation. `metro` is as specific as the provider states (a city, or only a state); use `subdivision` (ISO 3166-2, e.g. `US-VA`) to match co-located regions across providers. Empty when not documented |
-| `start_time`, `end_time`, precision, `severity` | The incident's values, except: Azure dashboard rows have each service's own polling interval and level, and AWS Health Dashboard rows have each service's own level (so an impact row's severity can differ from its incident's) |
+| `start_time`, `end_time`, precision, `severity` | The values of the original post (`source_id`): for AWS each per-service post's own window and level; for Azure dashboard rows each service's own polling interval and level. So an impact row can differ from its event |
 | `evidence` | How the service-region pair is known: `service_id` (AWS service key), `text`, `feed_unpaired` (GCP products and locations listed separately), `dashboard_cell` (Azure status grid), `post` (Azure post without dashboard detail) |
 
 Example (pandas): incidents touching Virginia in 2021:
@@ -96,7 +113,8 @@ inc[inc.incident_id.isin(va)]
 
 ## Differences from the old files (2018-2020)
 
-- AWS times are corrected (time-zone and date errors); 6 incidents lost by the old dedup are back.
+- AWS times are corrected (time-zone and date errors); 6 posts lost by the old dedup are back, and
+  the per-service posts of one event are now one event row (e.g. the 28 Feb 2017 S3 outage: 49 posts).
 - Location labels `Multi-region`, `Global`, `global`, `Unknown` and empty values meant "no region
   parsed"; they are now `regions=""`, `scope=unspecified`.
 - Old files held several partial copies of the same incident (e.g. GCP 442 rows = 370 incidents);

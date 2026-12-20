@@ -3,11 +3,13 @@
 Source: snapshot `json-feed.html` of status.cloud.google.com, 2150 distinct versions
 (Nov 2017 - 26 Apr 2025). Code: `cloud_rebuild/sources/gcp_status_feed.py`, `gcp_common.py`.
 Comparison: `python -m cloud_rebuild.sources.gcp_compare <dir with 20xx_fixed_infra_cloud.parquet>`.
-Outputs: `output/gcp_status_feed.parquet` (incidents) and `output/gcp_status_feed_impacts.parquet`
-(impacts, schema.IMPACT_COLUMNS).
-Tests: `tests/test_gcp_status_feed.py` (67 tests). Fixtures are 7 trimmed real versions plus
-`final_records.json` and `final_records_2.json`, which hold the real final records of 22 incidents
-named in the code and data reviews.
+Outputs:
+- `output/gcp_status_feed.parquet` + `_impacts.parquet`: one row per post (one GCP record).
+- **`output/gcp_events.parquet` + `output/gcp_events_impacts.parquet`: one row per event.**
+  Posts that GCP itself links into one event are joined (see "Events" below). This is the release table.
+
+Tests: `tests/test_gcp_status_feed.py` (75 tests). Fixtures are 7 trimmed real versions plus
+`final_records*.json`, which hold the real final records of 26 incidents named in the code and data reviews.
 
 ## What the feed looks like
 - A rolling window: each version holds the incidents that began in the last ~365 days
@@ -31,13 +33,14 @@ named in the code and data reviews.
 - Merge: fields come from the latest version that holds the incident. first_seen/last_seen are
   the first/last snapshot that holds it. `begin`/`end` are often revised after the event; the
   final value is kept.
-- **Merged posts**: 19 records whose title or newest update is GCP's template "This incident is
-  being merged with an existing incident ... <url>" are dropped. All 19 targets are present.
+- **Merged posts**: 20 records whose title or newest update is GCP's template "This incident is
+  being merged with an existing (or another) incident ... <url>" are dropped. All 20 targets are present.
   The target gets `merged_from:<child id>` in time_flags; its times and text are not changed.
   If the target were missing, the child would be kept and flagged `merged_target_missing`.
   The 19 children: 2 in 2022-05 -> 4Qvmd4q81VnA9RirCMqV, 2Hd52dn3 -> eWat683p, Lvd7FBrP -> fc7GCA6k,
   tNca2hH1 -> pNGXL7ec, Je11MRGk -> 5DLSHVRM, hGG6Cfq3 -> zpBMVGTU, BWK7QzFB -> dS9ps52M,
-  7 on 2023-06-13 -> VuCtCwkRXueAyusvrXfG, 2 -> QGLbjf9r, agVmSRSd -> TzTbUF4s, eRgqHQLk -> PtQCvMMd.
+  7 on 2023-06-13 -> VuCtCwkRXueAyusvrXfG, 2 -> QGLbjf9r, agVmSRSd -> TzTbUF4s, eRgqHQLk -> PtQCvMMd,
+  8n96oHYY -> UbJv334d ("merged with another incident").
   Other cross-links ("linked to a single Google incident", "please refer to <url>") are not merged.
 - start/end = `begin`/`end` (ISO with Z/+00:00) -> UTC, time_source=`feed`. A timestamp with no
   offset raises an error; none were seen.
@@ -111,6 +114,126 @@ named in the code and data reviews.
   | `text_onset_earlier` / `text_onset_later` | 253 / 40 | see below |
   | `linked_to:<id>` / `possible_duplicate_of:<id>` | 198 / 20 rows | see relations above |
 
+## Post-incident reviews (review_url)
+- A post has a review when one of its updates has a review heading line (the whole line,
+  ignoring markdown, optionally followed by a parenthetical):
+  - **full**: "Incident Report", "INCIDENT REPORT (Combined GCP / WS)", "ISSUE SUMMARY",
+    "Following is the Incident Report ..." (old format: ISSUE SUMMARY, 2017-2020).
+  - **mini**: "Mini Incident Report", "Mini-IR", "This is a preliminary Incident Report".
+
+  A sentence such as "We will publish an Incident Report" does not count.
+- review_url = the post's own status page URL (`https://status.cloud.google.com/incidents/<id>`;
+  `.../incident/<service_key>/<number>` for old posts without a new id).
+- If the post has no report but says where it is ("For a full Incident Report, please refer to
+  <url>", "The Mini Incident Report is available on the <url>"), review_url is that incident's
+  URL and the flag is `review_elsewhere` (10 posts). Links to the G Suite/Workspace dashboard and
+  "reports that may follow" are not used.
+- **Mini reports count as reviews**, with the flag `mini_review` so users can exclude them.
+  GCP posts a Mini Incident Report (a short preliminary report) for most incidents from 2022 on,
+  and a full one for the larger ones.
+- Posts: 236 with a review (102 mini only). Events: 226 with a review (97 mini only).
+  An event takes a full report from any member (primary first), else a mini report.
+  1 event has its review only on a member post (flag `review_on_member`).
+
+  | year | events | events with review | of which mini only |
+  |---|---|---|---|
+  | 2016 | 6 | 0 | 0 |
+  | 2017 | 70 | 16 | 0 |
+  | 2018 | 90 | 15 | 0 |
+  | 2019 | 104 | 18 | 0 |
+  | 2020 | 67 | 6 | 0 |
+  | 2021 | 91 | 9 | 2 |
+  | 2022 | 197 | 42 | 23 |
+  | 2023 | 329 | 60 | 40 |
+  | 2024 | 160 | 54 | 29 |
+  | 2025 | 18 | 6 | 3 |
+
+- Spot-check (10 random posts with a review), each with the heading found:
+
+  | post | kind | heading | date |
+  |---|---|---|---|
+  | cloud-iam/18001 | full | ISSUE SUMMARY | 2018-07-02 |
+  | bigquery/18026 | full | ISSUE SUMMARY | 2017-03-15 |
+  | bigquery/18032 | full | ISSUE SUMMARY | 2017-08-02 |
+  | compute/19008 | full | # ISSUE SUMMARY | 2019-11-09 |
+  | Gt6njQyn | full | **INCIDENT REPORT** | 2022-06-02 |
+  | UHoBgMgv | full | Mini, then full | |
+  | 4Qvmd4q8 | full | Mini, then full | |
+  | MzXRzD5W | full | Mini, then full | |
+  | SJKw6R2z | mini | # Mini Incident Report | 2023-08-18 |
+  | k8vzThds | mini | # Mini Incident Report | 2022-12-09 |
+
+  All 10 are correct. Posts without a detected review that still mention "incident report" (6)
+  are: future reports, reports on the G Suite dashboard, and bigquery/18022 ("Small correction
+  to the incident report", where no report or link is in the feed).
+
+## Events (output/gcp_events.parquet)
+One row = one event as GCP reported it. Posts are joined only on explicit evidence:
+- **Explicit links.** A status-page link in a post counts only in a same-event phrasing. The
+  phrasings are the ones found when every one of the 217 link sentences was read; none of the
+  217 refers to an unrelated incident:
+  - "linked to a single Google incident ... please visit <url>"
+  - "For regular status updates, please follow <url>"
+  - "Please view all status updates in"
+  - "For a full Incident Report, please refer to"
+  - "The impact details for GCE are externalized at"
+  - "Please follow <url>"
+  - "Please refer to/check <url> for the full/more/further details"
+  - "This incident ... was found to be a direct cause of another incident ... tracked at"
+  - "We believe this issue is linked to"
+
+  This gives 200 link edges inside the output.
+- **Strong duplicates.** A `possible_duplicate_of` pair is joined only if the title similarity
+  is >= 0.95 with starts <= 3 h apart, or the start and end are identical. This gives 14 of the
+  19 pairs. Not joined, e.g. compute/20003/20002 (similarity 0.94, 1 h 48 m apart).
+- **Grouping.** Connected posts form one event. The **primary post** (incident_id, title,
+  description, text flags) is the one most members point to (e.g. the zall/... parent); ties go
+  to the earliest start.
+- **Event fields**:
+  - start = min, end = max, first/last notification and seen = min/max over members;
+  - regions = union; scope = global if any member is global, else from the union;
+  - service_name/service_id = the union of products;
+  - severity = max over members (severity_raw from that member);
+  - precision = max of members (NA if any member's is NA);
+  - review as above; `posts:<n>` in time_flags.
+- **Impacts**: `gcp_events_impacts` has every post's impact rows, with incident_id = event id and
+  `source_id` = the post id. Each row keeps the post's own service, times and severity.
+- Counts: 1334 posts -> 1132 events. Event sizes: 1 post 1076, 2 posts 26, 3-12 posts 28,
+  plus one of 18 and one of 27.
+
+  | year | posts | events | events with > 1 post |
+  |---|---|---|---|
+  | 2016 | 6 | 6 | 0 |
+  | 2017 | 70 | 70 | 0 |
+  | 2018 | 96 | 90 | 4 |
+  | 2019 | 144 | 104 | 9 |
+  | 2020 | 149 | 67 | 12 |
+  | 2021 | 145 | 91 | 15 |
+  | 2022 | 204 | 197 | 6 |
+  | 2023 | 339 | 329 | 7 |
+  | 2024 | 162 | 160 | 2 |
+  | 2025 | 19 | 18 | 1 |
+
+  Old-format years (2019-2021) shrink most: per-product posts pointed to a parent.
+- 10 examples:
+
+  | event | posts | members |
+  |---|---|---|
+  | zall/20003 (2020-03-26, "Elevated error rates across multiple GCP services") | 27 | 26 product posts "linked to a single Google incident" |
+  | zall/20009 (2020-09-18, asia-east infrastructure) | 18 | per-product posts |
+  | 8DhiwfKv (2021-08-24, australia-southeast2) | 12 | BigQuery, SQL, GKE, Pub/Sub, GCS, ... "connectivity issue affecting ..." |
+  | cloud-datastore/19006 (2019-11-11) | 11 | 10 product posts "For regular status updates, please follow", plus the duplicate cloud-datastore/19007 |
+  | compute/19008 (2019-10-31) | 10 | DNS, App Engine, Filestore, ... "Please refer to compute/19008 for the full impact details" |
+  | cloud-networking/21002 (2021-02-12) | 10 | 7 identical "linked to a single Google incident" posts + others |
+  | 1xkAB1Km (2021-11-12, networking) | 10 | 10 posts with the same begin, joined by links and identical-time duplicates |
+  | fmEL9i2f (2022-07-19, europe-west2 cooling) | 3 | GCE post XVq5om2X, Secret Manager post mLBHeCxh |
+  | dS9ps52M (2023-04-25, europe-west9 fire) | 3 | BigQuery post TbcwMSkK, Pub/Sub post j6LfsjxC |
+  | cloud-networking/19009 (2019-06-02 US congestion) | 2 | compute/19003 |
+
+- Known incidents on events: same matches as for posts. 6PM5mNd4 (External Proxy LB) now ends
+  19:41 (latest member) vs official 19:28, and the europe-west9 event adds europe-southwest1 from its
+  Pub/Sub member. Rows are still per-post in the impacts, so per-product times are preserved.
+
 ## Severity and time precision
 - `severity` from the feed `severity`:
 
@@ -134,7 +257,7 @@ named in the code and data reviews.
   Note: updates carry their own status. 2 low and 3 medium incidents have an update with
   SERVICE_OUTAGE; the incident-level value is kept.
 - Counts by year (informational / degraded / outage): 2016 3/1/2, 2017 12/34/24, 2018 0/66/30,
-  2019 0/121/23, 2020 0/138/11, 2021 0/137/8, 2022 118/63/23, 2023 268/59/12, 2024 91/44/28,
+  2019 0/121/23, 2020 0/138/11, 2021 0/137/8, 2022 118/63/23, 2023 268/59/12, 2024 91/43/28,
   2025 12/4/3. `informational` exists only in 2016-2017 and from 2022-05 (see the 2023 note below).
 - `start_precision_min` / `end_precision_min` = 1. Feed `begin`/`end` are timestamps to the
   second. End precision is NA when there is no end (10 rows). This is the resolution of GCP's
@@ -158,7 +281,7 @@ Every incident has at least one row.
   - Rows without a region use `feed_unpaired`: the product list comes from the feed.
 - **Times, precision and severity**: the incident's (the feed has no per-product or per-region times).
 - metro / subdivision / country are left empty (filled by the outputs stage).
-- 8421 rows for 1335 incidents. Median 1 row per incident, mean 6.3, max 48 (= regions listed).
+- 8420 rows for 1334 posts (events table: the same rows, keyed by event; see below). Median 1 row per incident, mean 6.3, max 48 (= regions listed).
   547 rows have no region; 61 region codes; 253 distinct `service` values.
 
   | year | feed_unpaired | text |
@@ -208,9 +331,9 @@ Only incident-level windows with an explicit time zone are used:
 | 2021 | 145 | 53 | 8 |
 | 2022 | 204 | 75 | 8 |
 | 2023 | 339 | 58 | 3 |
-| 2024 | 163 | 51 | 12 |
+| 2024 | 162 | 51 | 12 |
 | 2025 | 19 | 6 | 1 |
-| total | 1335 | 281 | 44 |
+| total | 1334 | 281 | 44 |
 
 Forms: labelled pair 233, labelled envelope 9, summary sentence 38, summary envelope 1.
 Two review cases are fixed:
@@ -259,14 +382,14 @@ shorter and not directly comparable**.
 | 2021 | 145 | 66 | 30 | 6 | 1 | 5 |
 | 2022 | 204 | 105 | 49 | 30 | 13 | 13 |
 | 2023 | 339 | 128 | 83 | 48 | 15 | 10 |
-| 2024 | 163 | 87 | 45 | 23 | 8 | 4 |
+| 2024 | 162 | 87 | 45 | 23 | 8 | 4 |
 | 2025 | 19 | 12 | 2 | 2 | 0 | 1 |
-| total | 1335 | 495 | 253 | 117 | 38 | 40 |
+| total | 1334 | 495 | 253 | 117 | 38 | 40 |
 
 Example: cloud-networking/20011 has begin 2020-12-15 10:01Z, while its text says "beginning at
 Monday, 2020-12-14 12:00 US/Pacific" (20:00Z, 14 h earlier).
 
-## Coverage (rows by start year, after dropping 19 merged posts)
+## Coverage (posts by start year, after dropping 20 merged posts)
 | year | rows | feed_field | text | none | scope global / multi / regional / unspecified |
 |---|---|---|---|---|---|
 | 2016 | 6 (Nov-Dec only) | 0 | 0 | 6 | 0 / 0 / 0 / 6 |
@@ -277,10 +400,10 @@ Monday, 2020-12-14 12:00 US/Pacific" (20:00Z, 14 h earlier).
 | 2021 | 145 | 0 | 97 | 48 | 19 / 34 / 44 / 48 |
 | 2022 | 204 | 159 | 24 | 21 | 64 / 68 / 51 / 21 |
 | 2023 | 339 | 318 | 8 | 13 | 79 / 173 / 74 / 13 |
-| 2024 | 163 | 155 | 2 | 6 | 53 / 81 / 23 / 6 |
+| 2024 | 162 | 154 | 2 | 6 | 52 / 81 / 23 / 6 |
 | 2025 | 19 (Jan-Mar) | 19 | 0 | 0 | 7 / 10 / 2 / 0 |
 
-Total 1335 (1354 feed incidents minus 19 merged posts).
+Total 1334 posts (1354 feed incidents minus 20 merged posts) = 1132 events (see below).
 
 How to read the counts:
 - **2025**: the archive runs to 2025-04-30, and snapshots continue at ~4/day to the end. The last

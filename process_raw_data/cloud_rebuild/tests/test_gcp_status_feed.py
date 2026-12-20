@@ -228,7 +228,9 @@ def test_window_in_text(text, expected):
 
 # --- review fixes: real final records (tests/fixtures/gcp_status_feed/final_records.json) ----
 
-FINAL = json.loads((FIX / "final_records.json").read_text()) | json.loads((FIX / "final_records_2.json").read_text())
+FINAL = {}
+for _f in ("final_records.json", "final_records_2.json", "final_records_3.json"):
+    FINAL |= json.loads((FIX / _f).read_text())
 
 
 def final(*keys):
@@ -504,3 +506,95 @@ def test_impacts_rows_equal_regions(impacts):
     inc2, imp2 = g.build_from_docs([(FINAL["pZF1y9HXi6LpyKDuCDf7"]["first_seen"], FINAL["pZF1y9HXi6LpyKDuCDf7"]["last_seen"],
                                      [rec("pZF1y9HXi6LpyKDuCDf7")])], impacts=True)
     assert len(imp2) == len(inc2.regions[0].split(";")) and imp2.service.nunique() == 1
+
+
+
+# --- phase 3: reviews, source_id, events ---------------------------------------------------
+
+def final_events(*keys, extra_docs=()):
+    by_version = {}
+    for k in keys:
+        f = FINAL[k]
+        by_version.setdefault(f["sha1"], (f["first_seen"], f["last_seen"], []))[2].append(f["record"])
+    return g.build_from_docs(list(by_version.values()) + list(extra_docs), impacts="events")
+
+
+def test_review_full_mini_and_issue_summary(df):
+    r = df.loc["fmEL9i2fArADKawkZAa2"]  # '## Incident Report' update
+    assert r.review_url == "https://status.cloud.google.com/incidents/fmEL9i2fArADKawkZAa2"
+    assert "mini_review" not in r.time_flags
+    old = df.loc["cloud-networking/18012"]  # 'ISSUE SUMMARY' (old format URL)
+    assert old.review_url == "https://status.cloud.google.com/incident/cloud-networking/18012"
+    m = final("k8vzThdsK2b8EviustGQ").loc["k8vzThdsK2b8EviustGQ"]  # '# Mini Incident Report' only
+    assert m.review_url.endswith("/incidents/k8vzThdsK2b8EviustGQ") and "mini_review" in m.time_flags
+    none = final("google-stackdriver/19002").loc["google-stackdriver/19002"]
+    assert none.review_url == ""
+
+
+def test_review_posted_on_other_incident():
+    # 'For a full Incident Report, please refer to https://status.cloud.google.com/incidents/fmEL9i2f...'
+    r = final("mLBHeCxhRia17anXCSX1").loc["mLBHeCxhRia17anXCSX1"]
+    assert r.review_url == "https://status.cloud.google.com/incidents/fmEL9i2fArADKawkZAa2"
+    assert "review_elsewhere" in r.time_flags and "mini_review" not in r.time_flags
+    # 'A formal incident report is still forthcoming. A detailed incident report has been posted ... 19009'
+    r = final("compute/19003").loc["compute/19003"]
+    assert r.review_url.endswith("/incident/cloud-networking/19009")
+
+
+def test_review_headings():
+    assert gc.REVIEW_FULL_RE.search("x\n# ISSUE SUMMARY (All times in US/Pacific daylight time)\nOn ...")
+    assert gc.REVIEW_FULL_RE.search("INCIDENT REPORT (Combined GCP / WS)\nSummary")
+    assert not gc.REVIEW_FULL_RE.search("We will publish an Incident Report once our investigation completes.")
+    assert gc.REVIEW_MINI_RE.search("**Mini Incident Report while full Incident Report is prepared**")
+    assert not gc.REVIEW_FULL_RE.search("# Mini Incident Report")
+
+
+def test_source_id_per_post(impacts):
+    inc, imp = impacts
+    assert (imp.source_id == imp.incident_id).all() and (imp.source_id != "").all()
+
+
+def test_event_from_explicit_links():
+    # fmEL9 (parent) + XVq5 ('Please refer to GCE posting', 'For a full Incident Report, please refer to fmEL9')
+    # + mLBH ('For a full Incident Report, please refer to fmEL9')
+    ev, imp = final_events("XVq5om2XEDSqLtJZUvcH", "mLBHeCxhRia17anXCSX1", extra_docs=[doc("v6_new_2022")])
+    assert schema.validate(ev) == [] and schema.validate_impacts(imp, ev) == []
+    e = ev.set_index("incident_id").loc["fmEL9i2fArADKawkZAa2"]
+    assert "posts:3" in e.time_flags.split(";")
+    assert set(imp[imp.incident_id == "fmEL9i2fArADKawkZAa2"].source_id) == {
+        "fmEL9i2fArADKawkZAa2", "XVq5om2XEDSqLtJZUvcH", "mLBHeCxhRia17anXCSX1"}
+    assert e.start_time == ts("2022-07-19 13:33") and e.regions == "europe-west2"
+    assert e.review_url.endswith("/incidents/fmEL9i2fArADKawkZAa2")
+    assert "6PM5mNd43NbMqjCZ5REh" in set(ev.incident_id)  # unrelated post in v6 stays its own event
+
+
+def test_event_from_old_format_children():
+    # compute/19003 -> cloud-networking/19009 (incident report link); one event, parent = 19009
+    ev, imp = final_events("compute/19003", "cloud-networking/19009")
+    assert list(ev.incident_id) == ["cloud-networking/19009"]
+    e = ev.iloc[0]
+    assert e.start_time == ts("2019-06-02 18:45:20")  # min of members
+    assert e.severity == "outage" and "posts:2" in e.time_flags
+    assert sorted(imp.source_id.unique()) == ["cloud-networking/19009", "compute/19003"]
+    # each member keeps its own service in the impacts
+    assert set(imp[imp.source_id == "compute/19003"].service) == {"Google Compute Engine"}
+
+
+def test_event_from_strong_duplicates_only():
+    ev, imp = final_events("wkgW3cQ2hSYTJ2FdoUPu", "VFJvYvv8SrfDs1oe45H3")  # same title, 2h10m apart
+    assert list(ev.incident_id) == ["wkgW3cQ2hSYTJ2FdoUPu"] and "posts:2" in ev.time_flags[0]
+    ev2, _ = final_events("LdVmYRCym6X8E7ELZCtp", "k8vzThdsK2b8EviustGQ")  # identical times
+    assert len(ev2) == 1
+    ev3, _ = final_events("wkgW3cQ2hSYTJ2FdoUPu", "cloud-networking/20011")  # unrelated
+    assert len(ev3) == 2
+
+
+def test_redirect_phrases():
+    r = {"updates": [{"when": "2020-01-01T00:00:00Z", "text":
+         "Our engineers have determined this issue to be linked to a single Google\nincident. For regular "
+         "status updates, please\nvisit [https://status.cloud.google.com/incident/zall/20001]"
+         "(https://status.cloud.google.com/incident/zall/20001)."}]}
+    assert gc.redirect_links(r) == ["zall/20001"]
+    r2 = {"updates": [{"when": "2020-01-01T00:00:00Z", "text":
+          "This is similar to https://status.cloud.google.com/incidents/abcdefghijklmnopqrst last week."}]}
+    assert gc.redirect_links(r2) == []

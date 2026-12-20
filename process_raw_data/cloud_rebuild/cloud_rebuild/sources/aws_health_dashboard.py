@@ -92,6 +92,8 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
     tt = ac.times_from_updates(updates)
     start, end, src, flags = ac.finish_times(tt, first, last)
     sprec, eprec = ac.precision(tt, src)
+    rurl, rflags = ac.review_url(str(u.get("message", "")) for u in log)  # raw messages keep the href
+    flags += rflags
     if ac.is_informational(str(ev.get("summary") or (log[-1].get("summary") if log else "") or ""), updates):
         flags.append("informational_post")
 
@@ -115,7 +117,7 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
         "service_id": service, "service_name": ov.get("service_name", ""),
         "title": ac.strip_html(str(title)), "description": text_all,
         "severity_raw": str(ev.get("status", "")), "severity": ac.severity(str(ev.get("status", ""))),
-        "start_precision_min": sprec, "end_precision_min": eprec,
+        "start_precision_min": sprec, "end_precision_min": eprec, "review_url": rurl,
         # impacted services with their own peak level ("max"), for the impacts table
         "_impacted": [(k, str((v or {}).get("max", ""))) for k, v in sorted(impacted.items())],
         "start_time": start, "end_time": end, "time_source": src, "time_flags": ";".join(dict.fromkeys(flags)),
@@ -168,6 +170,8 @@ def run() -> pd.DataFrame:
     df.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
     imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summary(df)
+    print(f"{SOURCE}: review_url per year {df[df.review_url != ''].start_time.dt.year.value_counts().sort_index().to_dict()}; "
+          f"official PES check {ac.check_pes(df.review_url)}")
     print(f"{SOURCE}_impacts: {len(imp)} rows; evidence {imp['evidence'].value_counts().to_dict()}; "
           f"severity {df['severity'].value_counts().to_dict()}")
     return df

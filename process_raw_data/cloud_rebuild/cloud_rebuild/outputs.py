@@ -1,12 +1,12 @@
 """Stage 5: write the release files from the per-source outputs.
 
-Per provider, an incidents file (one row per incident as the provider published it) and an
-impacts file (one row per incident x service x region, keyed by incident_id):
+Per provider, an incidents file (one row per event as the provider reported it) and an impacts
+file (one row per event x service x region, keyed by incident_id; source_id = the original post):
 
-- aws: aws_status_feed + aws_health_dashboard. The two are the same public AWS posts (identical
-  keys and times over their May 2022 - Apr 2023 overlap), so the old feed is used up to its end
-  and the Health Dashboard pulls after that.
-- gcp: gcp_status_feed.
+- aws: aws_events, which groups the per-service posts of the old feed into events and keeps the
+  Health Dashboard events (already one per event) after the feed ends.
+- gcp: gcp_events, written by the gcp_status_feed stage (posts that GCP links to one parent
+  incident are joined).
 - azure: azure_incidents (status posts, matched with the dashboard, plus dashboard-only outages).
 
 The impacts files get metro, subdivision and country from data/regions.csv.
@@ -27,15 +27,6 @@ def _read(name: str) -> pd.DataFrame:
     return pd.read_parquet(config.OUTPUT / f"{name}.parquet")
 
 
-def aws() -> tuple[pd.DataFrame, pd.DataFrame]:
-    feed, hd = _read("aws_status_feed"), _read("aws_health_dashboard")
-    # Keys are service|post-time in both, so overlapping incidents have the same incident_id.
-    hd = hd[~hd["incident_id"].isin(feed["incident_id"])]
-    hd_impacts = _read("aws_health_dashboard_impacts")
-    impacts = pd.concat([_read("aws_status_feed_impacts"), hd_impacts[hd_impacts["incident_id"].isin(hd["incident_id"])]])
-    return pd.concat([feed, hd], ignore_index=True), impacts
-
-
 def add_geography(impacts: pd.DataFrame) -> pd.DataFrame:
     geo = pd.read_csv(REGIONS, dtype=str, keep_default_na=False)[["provider", "region", "metro", "subdivision", "country"]]
     out = impacts.drop(columns=["metro", "subdivision", "country"]).merge(geo, on=["provider", "region"], how="left")
@@ -48,8 +39,8 @@ def run() -> None:
     shutil.rmtree(RELEASE, ignore_errors=True)
     RELEASE.mkdir(parents=True)
     providers = {
-        "aws": aws(),
-        "gcp": (_read("gcp_status_feed"), _read("gcp_status_feed_impacts")),
+        "aws": (_read("aws_events"), _read("aws_events_impacts")),
+        "gcp": (_read("gcp_events"), _read("gcp_events_impacts")),
         "azure": (_read("azure_incidents"), _read("azure_impacts")),
     }
     for provider, (incidents, impacts) in providers.items():

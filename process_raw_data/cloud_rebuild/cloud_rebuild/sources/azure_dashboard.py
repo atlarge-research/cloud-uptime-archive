@@ -981,7 +981,8 @@ def cell_impacts(cells: pd.DataFrame, outages: pd.DataFrame) -> pd.DataFrame:
     cells (overlapping/adjacent intervals of one service-region pair at different levels combined,
     severity = highest), own start/end and polling precision, evidence dashboard_cell; non-regional
     columns give region "". Banner-only outages: one row per banner region (or region ""), no service,
-    the outage's times, evidence post."""
+    the outage's times, evidence post. source_id = the service incident (cell) id, or the outage id for
+    banner-only outages."""
     by_cell = {r["incident_id"]: r for r in cells.to_dict("records")}
     rows = []
     for o in outages.to_dict("records"):
@@ -991,14 +992,15 @@ def cell_impacts(cells: pd.DataFrame, outages: pd.DataFrame) -> pd.DataFrame:
                 rows.append({"provider": "azure", "incident_id": o["incident_id"], "service": "", "region": reg,
                              "start_time": o["start_time"], "end_time": o["end_time"],
                              "start_precision_min": o["start_precision_min"], "end_precision_min": o["end_precision_min"],
-                             "severity": o["severity"], "severity_raw": o["severity_raw"], "evidence": "post"})
+                             "severity": o["severity"], "severity_raw": o["severity_raw"], "evidence": "post",
+                             "source_id": o["incident_id"]})
             continue
-        pairs = defaultdict(list)
+        pairs = defaultdict(list)  # per service incident (cell id) and region
         for m in members:
             for iv in m["_ivs"]:
                 reg = iv["key"] if iv["key"] in ac.REGION_NAMES else ""
-                pairs[(m["service_name"], reg)].append(iv)
-        for (svc, reg), ivs in sorted(pairs.items()):
+                pairs[(m["incident_id"], m["service_name"], reg)].append(iv)
+        for (cell_id, svc, reg), ivs in sorted(pairs.items()):
             ivs = sorted(ivs, key=lambda x: (x["first_seen"], x["end"], x["level"]))
             chain = []
             for iv in ivs:
@@ -1017,6 +1019,7 @@ def cell_impacts(cells: pd.DataFrame, outages: pd.DataFrame) -> pd.DataFrame:
                     "end_precision_min": pd.NA if last["censored"] else
                         precision_min((last["end"] - last["last_seen"]).total_seconds() / 3600),
                     "severity": SEVERITY[top], "severity_raw": top, "evidence": "dashboard_cell",
+                    "source_id": cell_id,
                 })
     return pd.DataFrame(rows)
 

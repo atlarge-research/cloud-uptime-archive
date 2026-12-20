@@ -513,7 +513,7 @@ def text_window(rec: dict):
 
 
 # --- Posts merged by GCP into another incident ------------------------------------------
-MERGED_RE = re.compile(r"^\s*This incident is being merged with an existing incident", re.I)
+MERGED_RE = re.compile(r"^\s*This incident is being merged with (?:an existing|another) incident", re.I)
 TARGET_RE = re.compile(r"status\.cloud\.google\.com/incidents?/([A-Za-z0-9]{20}|[a-z0-9-]+/\d+)")
 
 
@@ -558,5 +558,91 @@ def linked_incidents(rec: dict) -> list[str]:
     for t in [rec.get("external_desc") or ""] + [u.get("text", "") for u in updates_of(rec)]:
         for m in LINK_RE.finditer(t):
             if m.group(1) not in out:
+                out.append(m.group(1))
+    return out
+
+
+# --- Post-incident reviews ---------------------------------------------------------------
+# A review is an update with a heading line (the whole line, ignoring markdown):
+#   full: "Incident Report", "ISSUE SUMMARY"      mini: "Mini Incident Report", "Mini-IR"
+_HEADING = r"^[\W_]*(?:#+\s*)?(?:\*\*)?\s*{}(?:\s*\([^)\n]*\)|\s+while\s+[^\n]{{0,60}})?\s*(?:\*\*)?\s*:?\s*(?:\*\*)?\s*$"
+REVIEW_FULL_RE = re.compile(_HEADING.format(r"(?:incident\s+report|issue\s+summary)") +
+                            r"|^\W*following\s+is\s+the\s+incident\s+report\b", re.I | re.M)
+REVIEW_MINI_RE = re.compile(_HEADING.format(r"mini[\s-]+(?:incident\s+report|ir)") +
+                            r"|this is a preliminary incident report", re.I | re.M)
+_REVIEW_LINK_BEFORE = re.compile(r"(?:mini\s+)?incident\s+report|mini\s+ir\b", re.I)
+_REVIEW_LINK_FUTURE = re.compile(r"may\s+follow|forthcoming|will\s+(?:be\s+)?(?:publish|post|provide)", re.I)
+
+
+def review_kind(rec: dict) -> str:
+    """'full', 'mini' (only a mini/preliminary report) or '' for the incident's updates."""
+    kinds = set()
+    for u in updates_of(rec):
+        t = plain_text(u.get("text", ""))
+        if REVIEW_FULL_RE.search(t):
+            kinds.add("full")
+        if REVIEW_MINI_RE.search(t):
+            kinds.add("mini")
+    return "full" if "full" in kinds else ("mini" if kinds else "")
+
+
+def review_link(rec: dict) -> tuple[str, str] | None:
+    """(incident key, 'full'|'mini') when an update says the (mini) incident report for this
+    incident is posted on another status-page incident ('For a full Incident Report, please
+    refer to <url>', 'The Mini Incident Report is available on the <url>')."""
+    found = None
+    for u in updates_of(rec):
+        t = plain_text(u.get("text", ""))
+        for m in LINK_RE.finditer(t):
+            start = max(t.rfind(". ", 0, m.start()), t.rfind("\n\n", 0, m.start()), t.rfind(".\n", 0, m.start())) + 1
+            before = re.sub(r"\s+", " ", t[start:m.start()])
+            if _REVIEW_LINK_BEFORE.search(before) and not _REVIEW_LINK_FUTURE.search(before):
+                kind = "mini" if re.search(r"mini|preliminary", before, re.I) else "full"
+                if found is None or (kind == "full" and found[1] == "mini"):
+                    found = (m.group(1), kind)
+    return found
+
+
+def status_url(key: str) -> str:
+    """Status page URL of an incident key (new id or old <service_key>/<number>)."""
+    if "/" in key:
+        return f"https://status.cloud.google.com/incident/{key}"
+    return f"https://status.cloud.google.com/incidents/{key}"
+
+
+# --- Explicit "same event" links ------------------------------------------------------------
+# A status-page link counts as "this post and that incident are the same event" only when the
+# sentence before the URL (whitespace collapsed) uses one of these phrasings, or reads
+# 'please refer to|check|follow <url> for (the) full|more|additional|further ...'.
+REDIRECT_PHRASES = [
+    r"linked\s+to\s+(?:a|the)\s+single\s+google\s+incident", r"issue\s+is\s+linked\s+to",
+    r"status\s+updates,?\s+please\s+(?:visit|follow|see)", r"view\s+all\s+status\s+updates\s+in",
+    r"(?:all|further|future|latest|regular)\s+(?:future\s+)?updates", r"the\s+broader\s+incident",
+    r"for\s+further\s+(?:details|information)", r"please\s+see\s+the\s+latest\s+status",
+    r"externalized\s+at", r"posting\s+at", r"prior\s+post", r"own\s+thread",
+    r"incident\s+report", r"mini\s+ir\b", r"detailed\s+analysis\s+has\s+been\s+written",
+    r"by\s+the\s+google\s+incident", r"incident\s+is\s+tracked\s+at", r"incident\s+running\s+for\s+this\s+issue",
+    r"information\s+about\s+this\s+incident", r"for\s+further\s+details\s+on\s+this\s+incident",
+    r"^please\s+follow$",
+]
+_REDIRECT_BEFORE = re.compile("|".join(f"(?:{p})" for p in REDIRECT_PHRASES), re.I)
+_REFER_BEFORE = re.compile(r"please\s+(?:refer\s+to|check|follow)$", re.I)
+_REFER_AFTER = re.compile(r"^[\s\])]*(?:for\s+(?:the\s+)?(?:full|more|additional|further)\b)", re.I)
+
+
+def redirect_links(rec: dict) -> list[str]:
+    """Incident keys this record explicitly points to as the same event (see REDIRECT_PHRASES)."""
+    out = []
+    for u in updates_of(rec):
+        t = plain_text(u.get("text", ""))
+        for m in LINK_RE.finditer(t):
+            start = max(t.rfind(". ", 0, m.start()), t.rfind("\n\n", 0, m.start()), t.rfind(".\n", 0, m.start())) + 1
+            before = re.sub(r"\s+", " ", t[start:m.start()]).strip()
+            before = re.sub(r"\[https?://[^\]]*\]\($", "", before)  # 2nd copy of a markdown link
+            before = re.sub(r"[\[(:]?\s*(?:https?://)?$", "", before).strip().rstrip(":").strip()
+            after = re.sub(r"^[^\s\])]*\]\([^)]*\)", "", t[m.end():m.end() + 200])
+            ok = bool(_REDIRECT_BEFORE.search(before)) or (
+                bool(_REFER_BEFORE.search(before)) and bool(_REFER_AFTER.match(after)))
+            if ok and m.group(1) not in out:
                 out.append(m.group(1))
     return out

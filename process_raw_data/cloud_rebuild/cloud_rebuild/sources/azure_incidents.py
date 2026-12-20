@@ -344,8 +344,8 @@ def impacts(df: pd.DataFrame, dash_imp: pd.DataFrame, post_imp: pd.DataFrame) ->
             parts.append(pi.get_group(r["incident_id"]))
     imp = pd.concat(parts, ignore_index=True) if parts else dash_imp.iloc[0:0]
     # one row per (incident, service, region, start): several outages of one post may repeat a cell
-    imp = imp.sort_values(["incident_id", "service", "region", "start_time", "end_time"])
-    return imp.drop_duplicates(["incident_id", "service", "region", "start_time"], keep="last")
+    imp = imp.sort_values(["incident_id", "service", "region", "start_time", "end_time", "source_id"])
+    return imp.drop_duplicates(["incident_id", "source_id", "service", "region", "start_time"], keep="last")
 
 
 def run() -> pd.DataFrame:
@@ -359,7 +359,7 @@ def run() -> pd.DataFrame:
     dash_imp = pd.read_parquet(config.OUTPUT / "azure_dashboard_impacts.parquet")
     post_imp = pd.concat([pd.read_parquet(config.OUTPUT / f"{n}_impacts.parquet")
                           for n in ("azure_status_history", "azure_pir_history")]).drop_duplicates(
-        ["incident_id", "service", "region", "start_time"])
+        ["incident_id", "source_id", "service", "region", "start_time"])
     df, imp, stats = build(posts, dash, dash_imp, post_imp)
     out = schema.conform(df)
     problems = schema.validate(out)

@@ -20,6 +20,7 @@ COLUMNS = {
     "description": "string",       # plain text, final version seen
     "severity_raw": "string",      # provider's own level, verbatim (e.g. "2", "medium", "Warning")
     "severity": "string",          # informational | degraded | outage | "" (unknown); see README
+    "review_url": "string",        # link to the provider's post-incident review, "" if none found
     # Time (all UTC)
     "start_time": UTC_TS,
     "end_time": UTC_TS,
@@ -44,6 +45,7 @@ TIME_COLUMNS = [c for c, t in COLUMNS.items() if t == UTC_TS]
 IMPACT_COLUMNS = {
     "provider": "string",
     "incident_id": "string",       # key into the provider's incidents file
+    "source_id": "string",         # the original post / record this row comes from (e.g. an AWS post id)
     "service": "string",
     "region": "string",            # canonical region code, empty if unspecified
     "metro": "string",             # filled in by the outputs stage from data/regions.csv
@@ -128,8 +130,8 @@ def validate_impacts(df: pd.DataFrame, incidents: pd.DataFrame) -> list[str]:
         bad = set(df[col]) - allowed
         if bad:
             problems.append(f"unknown {col} values {bad}")
-    if df.duplicated(["incident_id", "service", "region", "start_time"]).any():
-        problems.append("duplicate (incident_id, service, region, start_time) rows")
+    if df.duplicated(["incident_id", "source_id", "service", "region", "start_time"]).any():
+        problems.append("duplicate (incident_id, source_id, service, region, start_time) rows")
     both = df["start_time"].notna() & df["end_time"].notna()
     if (df.loc[both, "end_time"] < df.loc[both, "start_time"]).any():
         problems.append("impact rows with end_time < start_time")

@@ -240,3 +240,38 @@ def test_alias_pointing_to_two_posts_attaches_to_neither():
     oid = o1["incident_id"].iloc[0]
     assert oid not in om and not pm.get(a["incident_id"]) and not pm.get(b["incident_id"])
     assert possible[oid] == ["azure:SM79-F88", "azure:ZLXD-HT8"]
+
+
+# ---- phase 3: review_url, source_id ----
+
+def test_review_url_from_real_posts():
+    from cloud_rebuild.sources import azure_common as ac
+    posts = _posts()
+    r = posts[posts["incident_id"] == "azure:SM79-F88"].iloc[0]  # "RCA - Authentication errors ..."
+    assert r["review_url"] == "https://azure.status.microsoft/en-us/status/history/?trackingId=SM79-F88"
+    ytgz = _pir_post("YTGZ-1Z8.html").iloc[0]  # "Post Incident Review (PIR) - ..."
+    assert ytgz["review_url"].endswith("?trackingId=YTGZ-1Z8")
+    # an old RCA without tracking ID: the history page, flagged
+    h = _hist_posts("hist_20191110.html")
+    st = h[(h["title"] == "RCA - Storage - West Europe") & (h["start_time"] == ts("2019-10-30 10:17"))].iloc[0]
+    assert st["review_url"] == ac.HISTORY_URL and "review_url_generic" in st["time_flags"]
+    # status updates are no reviews
+    m = _hist_posts("hist_20180126.html").iloc[0]  # "App Service - Service management issues"
+    assert m["review_url"] == ""
+    url, flags = ac.review_info("Preliminary Post Incident Review (PIR) - Azure Front Door", "", "KTY1-HW8")
+    assert url.endswith("KTY1-HW8") and flags == ["preliminary_review"]
+    assert ac.review_info("South Central US - Preliminary RCA", "", "")[1] == ["preliminary_review", "review_url_generic"]
+    assert ac.review_info("Mitigated - X", "What happened?\nWhat went wrong and why?\n...", "AB12-C34")[0] != ""
+
+
+def test_impacts_have_source_ids():
+    posts = _hist_posts("hist_20191110.html")
+    c, o, i = _dash_seq("2019-10-30 11:00:01", "2019-10-30 12:00:01", "2019-10-30 13:00:01", "2019-10-30 14:00:01",
+                        "2019-10-30 15:00:01")
+    df, imp = _build(posts, [o], [i])
+    assert (imp["source_id"] != "").all()
+    cells = imp[imp["evidence"] == "dashboard_cell"]
+    assert cells["source_id"].str.startswith("azure-dashboard-cell:").all()
+    assert set(cells["source_id"]) <= set(c["incident_id"])
+    post_rows = imp[imp["evidence"] == "post"]
+    assert (post_rows["source_id"] == post_rows["incident_id"]).all()

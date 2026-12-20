@@ -254,6 +254,8 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
             flags.append("split_from_multi_post_entry")
         if ac.is_informational(p["post_title"] or ac.strip_html(r.summary), p["updates"]):
             flags.append("informational_post")
+        rurl, rflags = ac.review_url(parsed[i]["raw"] for i in idx)
+        flags += rflags
         tt = ac.times_from_updates(p["updates"])
         start, end, src, tflags = ac.finish_times(tt, p["first_update"], p["last_update"])
         sprec, eprec = ac.precision(tt, src)
@@ -275,6 +277,7 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
             "time_flags": ";".join(dict.fromkeys(flags + tflags)),
             "first_notification": p["first_update"], "last_notification": p["last_update"],
             "first_seen": g["first_seen"].min(), "last_seen": g["last_seen"].max(),
+            "review_url": rurl,
             **loc,
         }
         (follow_ups if is_follow_up(p) else rows).append(row)
@@ -312,6 +315,8 @@ def attach_follow_ups(df: pd.DataFrame, follow_ups: list[dict]) -> tuple[list[st
         i = cand["first_notification"].idxmax()
         df.at[i, "description"] = df.at[i, "description"] + f"\n[follow-up post {f['incident_id']}] " + f["description"]
         df.at[i, "time_flags"] = ";".join(x for x in (df.at[i, "time_flags"], "has_follow_up_post") if x)
+        if f["review_url"] and not df.at[i, "review_url"]:
+            df.at[i, "review_url"] = f["review_url"]  # the follow-up links the post-event summary
         attached.append(f"{f['incident_id']} -> {df.at[i, 'incident_id']}")
     return attached, dropped
 
@@ -343,6 +348,8 @@ def run() -> pd.DataFrame:
     df.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
     imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summary(df)
+    print(f"{SOURCE}: review_url per year {df[df.review_url != ''].start_time.dt.year.value_counts().sort_index().to_dict()}; "
+          f"official PES check {ac.check_pes(df.review_url)}")
     print(f"{SOURCE}_impacts: {len(imp)} rows; evidence {imp['evidence'].value_counts().to_dict()}; "
           f"severity {df['severity'].value_counts().to_dict()}")
     return df

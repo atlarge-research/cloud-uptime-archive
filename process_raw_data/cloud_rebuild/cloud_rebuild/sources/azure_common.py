@@ -995,7 +995,8 @@ def post_impacts(incidents: pd.DataFrame) -> pd.DataFrame:
             rows.append({"provider": "azure", "incident_id": r["incident_id"], "service": r["service_name"],
                          "region": reg, "start_time": r["start_time"], "end_time": r["end_time"],
                          "start_precision_min": r["start_precision_min"], "end_precision_min": r["end_precision_min"],
-                         "severity": r["severity"], "severity_raw": r["severity_raw"], "evidence": "post"})
+                         "severity": r["severity"], "severity_raw": r["severity_raw"], "evidence": "post",
+                         "source_id": r["incident_id"]})
     return pd.DataFrame(rows)
 
 
@@ -1022,3 +1023,30 @@ REGION_WORDS = {w for n in REGION_NAMES.values() for w in re.findall(r"[a-z0-9]+
 def content_words(text: str) -> set[str]:
     """``words`` without region words."""
     return words(text) - REGION_WORDS
+
+
+# ---------------------------------------------------------------------------------------------
+# Post-incident reviews
+# ---------------------------------------------------------------------------------------------
+
+HISTORY_URL = "https://azure.status.microsoft/en-us/status/history/"
+_REVIEW_TITLE_RE = re.compile(
+    r"^\s*(?:(?:Final|Preliminary)\s+)?(?:RCA\b|PIR\b|Post[- ]Incident Review|Root Cause Analysis)"
+    r"|[-\u2013\u2014]\s*(?:Preliminary\s+)?RCA\s*$|\bPreliminary\s+(?:RCA|PIR)\b", re.I)
+_REVIEW_TEXT_RE = re.compile(r"(?:^|\n)\s*What went wrong(?: and why)?\??", re.I)
+
+
+def review_info(title: str, text: str, tracking_id: str) -> tuple[str, list[str]]:
+    """(review_url, flags) for a post. A post is a post-incident review when its title says so ("RCA -",
+    "Post Incident Review (PIR) -", "Preliminary PIR", "- Preliminary RCA") or it has the PIR section
+    "What went wrong and why?". review_url = the status history link with the tracking ID, else the
+    history page (``review_url_generic``: old posts without an ID are no longer listed there). A
+    preliminary review gets ``preliminary_review``."""
+    if not (_REVIEW_TITLE_RE.search(title or "") or _REVIEW_TEXT_RE.search(text or "")):
+        return "", []
+    flags = []
+    if re.search(r"\bPreliminary\b", title or "", re.I):
+        flags.append("preliminary_review")
+    if tracking_id:
+        return f"{HISTORY_URL}?trackingId={tracking_id}", flags
+    return HISTORY_URL, flags + ["review_url_generic"]
