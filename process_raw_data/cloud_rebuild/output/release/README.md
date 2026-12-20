@@ -9,13 +9,11 @@ per source are in `process_raw_data/cloud_rebuild/output/*.notes.md`.
 
 | File | One row per |
 |---|---|
-| `aws_incidents.parquet` | AWS event (old Service Health Dashboard to Apr 2023, then the AWS Health Dashboard). The old dashboard posted once per service; those posts are grouped into events |
-| `gcp_incidents.parquet` | Google Cloud event. Posts that Google itself links to one parent incident are joined |
-| `azure_incidents.parquet` | Azure event: a post on Azure's public status history, or an outage seen only on the Azure status dashboard (flag `dashboard_only`) |
-| `<provider>_impacts.parquet` | Event x original post x service x region, keyed by `incident_id`; `source_id` is the original post. Every incident has at least one row |
+| `incidents.parquet` | Event, for all three providers (`provider` column). AWS: the old Service Health Dashboard posted once per service, so its posts are grouped into events; after Apr 2023 the AWS Health Dashboard events. GCP: posts that Google links to one parent incident are joined. Azure: a post on Azure's public status history, or an outage seen only on the Azure status dashboard (flag `dashboard_only`) |
+| `impacts.parquet` | Event x original post x service x region, keyed by `incident_id`; `source_id` is the original post. Every event has at least one row |
 
-One incident row is one event for every provider. Count events from the incidents files, never from
-the impacts files.
+One incident row is one event for every provider. Count events from `incidents.parquet`, never from
+`impacts.parquet`.
 
 ### Comparing providers
 
@@ -73,8 +71,8 @@ Example (pandas): incidents touching Virginia in 2021:
 ```python
 import pandas as pd
 
-inc = pd.concat(pd.read_parquet(f"{p}_incidents.parquet") for p in ("aws", "gcp", "azure"))
-imp = pd.concat(pd.read_parquet(f"{p}_impacts.parquet") for p in ("aws", "gcp", "azure"))
+inc = pd.read_parquet("incidents.parquet")
+imp = pd.read_parquet("impacts.parquet")
 va = imp[(imp.subdivision == "US-VA") & (imp.start_time.dt.year == 2021)].incident_id.unique()
 inc[inc.incident_id.isin(va)]
 ```

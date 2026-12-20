@@ -1,7 +1,8 @@
 """Stage 5: write the release files from the per-source outputs.
 
-Per provider, an incidents file (one row per event as the provider reported it) and an impacts
-file (one row per event x service x region, keyed by incident_id; source_id = the original post):
+Two files for all providers: incidents.parquet (one row per event as the provider reported it)
+and impacts.parquet (one row per event x service x region, keyed by incident_id; source_id = the
+original post). Per provider, the inputs are:
 
 - aws: aws_events, which groups the per-service posts of the old feed into events and keeps the
   Health Dashboard events (already one per event) after the feed ends.
@@ -42,20 +43,19 @@ def run() -> None:
         "azure": (_read("azure_incidents"), _read("azure_impacts")),
     }
     # Build and validate everything before replacing the existing release.
-    tables = {}
-    for provider, (incidents, impacts) in providers.items():
-        incidents = schema.conform(incidents).sort_values(["start_time", "incident_id"], na_position="last").reset_index(drop=True)
-        impacts = schema.conform(add_geography(impacts), schema.IMPACT_COLUMNS)
-        impacts = impacts.sort_values(["start_time", "incident_id", "source_id", "service", "region"], na_position="last").reset_index(drop=True)
-        problems = schema.validate(incidents) + schema.validate_impacts(impacts, incidents)
-        assert not problems, f"{provider}: {problems}"
-        tables[provider] = incidents, impacts
+    incidents = pd.concat([schema.conform(i) for i, _ in providers.values()], ignore_index=True)
+    impacts = pd.concat([schema.conform(add_geography(m), schema.IMPACT_COLUMNS) for _, m in providers.values()], ignore_index=True)
+    incidents = incidents.sort_values(["provider", "start_time", "incident_id"], na_position="last").reset_index(drop=True)
+    impacts = impacts.sort_values(["provider", "start_time", "incident_id", "source_id", "service", "region"], na_position="last").reset_index(drop=True)
+    problems = schema.validate(incidents) + schema.validate_impacts(impacts, incidents)
+    assert not problems, problems
     shutil.rmtree(RELEASE, ignore_errors=True)
     RELEASE.mkdir(parents=True)
-    for provider, (incidents, impacts) in tables.items():
-        incidents.to_parquet(RELEASE / f"{provider}_incidents.parquet", index=False)
-        impacts.to_parquet(RELEASE / f"{provider}_impacts.parquet", index=False)
-        years = incidents["start_time"].fillna(incidents["first_seen"]).dt.year.value_counts().sort_index()
-        print(f"{provider}: {len(incidents)} incidents ({int(incidents['has_review'].sum())} with review), "
-              f"{len(impacts)} impact rows; " + ", ".join(f"{int(y)}:{n}" for y, n in years.items()))
+    incidents.to_parquet(RELEASE / "incidents.parquet", index=False)
+    impacts.to_parquet(RELEASE / "impacts.parquet", index=False)
     shutil.copy(config.OUTPUT.parent / "RELEASE_README.md", RELEASE / "README.md")
+    for provider, df in incidents.groupby("provider"):
+        years = df["start_time"].fillna(df["first_seen"]).dt.year.value_counts().sort_index()
+        print(f"{provider}: {len(df)} incidents ({int(df['has_review'].sum())} with review), "
+              f"{(impacts['provider'] == provider).sum()} impact rows; "
+              + ", ".join(f"{int(y)}:{n}" for y, n in years.items()))

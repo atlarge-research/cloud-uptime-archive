@@ -32,8 +32,8 @@ scripts/node4.sh pytest -q
 3. **checks** (`checks.py`): schema validation, coverage and quality per year, known incidents
    with official times (`tests/known_incidents.csv`), comparison with the published files ->
    `output/checks_report.md`.
-4. **outputs** (`outputs.py`): the release files in `output/release/`: per provider an incidents
-   and an impacts file (see `RELEASE_README.md`), with locations from `cloud_rebuild/data/regions.csv`.
+4. **outputs** (`outputs.py`): the release files in `output/release/`: `incidents.parquet` and
+   `impacts.parquet` for all providers (see `RELEASE_README.md`), with locations from `cloud_rebuild/data/regions.csv`.
 
 Full run (about 20 min on node4):
 
