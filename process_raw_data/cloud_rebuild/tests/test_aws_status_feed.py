@@ -121,14 +121,14 @@ def test_clause_roles():
     ref = datetime(2021, 8, 31, 23, 2, tzinfo=UTC)
     ev = ac.evidence("Beginning at 2:52 PM PDT, we experienced issues. Connectivity was restored at 3:22 PM PDT, "
                      "at which point the vast majority of database instances recovered.", ref, -7)
-    assert ev.onsets == [datetime(2021, 8, 31, 21, 52, tzinfo=UTC)] and ev.cessations == []
+    assert ev.onsets == [(datetime(2021, 8, 31, 21, 52, tzinfo=UTC), 1)] and ev.cessations == []
     ev = ac.evidence("By 6:03 AM PDT, API error rates had returned to normal levels, but some Auto Scaling "
                      "workflows continued to see delays until 6:35 AM PDT.", ref, -7)
     assert ev.cessations == []
     assert ac.evidence("We will provide another update by 3:15 PM PDT.", ref, -7).cessations == []
     ev = ac.evidence("Recovery for scaling latency occurred at 1:15 PM PDT, and recovery for provisioning "
                      "latency occurred at 3:35 PM PDT.", ref, -7)
-    assert max(ev.cessations) == datetime(2021, 8, 31, 22, 35, tzinfo=UTC) and ev.onsets == []
+    assert max(ev.cessations)[0] == datetime(2021, 8, 31, 22, 35, tzinfo=UTC) and ev.onsets == []
     ev = ac.evidence("Beginning at 11:10 AM PDT, we began experiencing errors in use1-az2. Between 2:00 PM and "
                      "2:50 PM PDT, we also experienced an unrelated issue in use1-az1.", ref, -7)
     assert ev.ranges == [] and "unrelated_range_ignored" in ev.flags
@@ -313,3 +313,41 @@ def test_informational_post(built):
     # single-update retroactive report with its own impact window is an incident
     r = built.loc["transfer-us-east-1|1614879450"]
     assert "informational_post" not in r.time_flags and r.start_time == T("2021-03-04 11:34")
+
+
+# ---------------------------------------------------------------- phase 2: severity, precision, impacts
+
+
+def test_severity_is_peak_level(built):
+    # iam|1599168415: archive "2", current entries "1" then "0" when resolved -> peak 2 = degraded
+    r = built.loc["iam|1599168415"]
+    assert (r.severity_raw, r.severity) == ("2", "degraded")
+    r = built.loc["rds-ap-northeast-1|1566537770"]  # current 1 -> 0, archive 1
+    assert (r.severity_raw, r.severity) == ("1", "informational")
+    assert ac.severity("3") == "outage" and ac.severity("0") == "" and ac.severity("") == ""
+
+
+def test_precision(built):
+    r = built.loc["rds-ap-northeast-1|1566537770"]  # range stated to the minute
+    assert (r.start_precision_min, r.end_precision_min) == (1, 1)
+    r = built.loc["ec2-us-west-2|1519928509"]  # first/last notification fallback
+    assert pd.isna(r.start_precision_min) and pd.isna(r.end_precision_min)
+    r = built.loc["workspaces-us-east-1|1567259752"]  # onset stated, end = last notification
+    assert r.start_precision_min == 1 and pd.isna(r.end_precision_min)
+    tt = ac.times_from_updates([(datetime(2017, 3, 1, 0, 1, tzinfo=UTC), -8,
+                                 "Between 9 AM and 3:48 PM PST, we experienced elevated error rates")])
+    assert (tt.start_prec, tt.end_prec) == (60, 1)
+
+
+def test_impacts(built):
+    inc = built.reset_index()
+    imp = schema.conform(ac.impacts(inc), schema.IMPACT_COLUMNS)
+    assert schema.validate_impacts(imp, inc) == []
+    rows = imp[imp.incident_id == "rds-ap-northeast-1|1566537770"]
+    assert rows[["service", "region", "evidence", "severity"]].values.tolist() == [["rds", "ap-northeast-1", "service_id", "informational"]]
+    assert (rows.start_time.iloc[0], rows.end_time.iloc[0]) == (T("2019-08-23 03:36"), T("2019-08-23 13:05"))
+    rows = imp[imp.incident_id == "iam|1629996723"]  # global service, regions listed in the text
+    assert sorted(rows.region) == ["", "af-south-1", "ap-east-1", "eu-south-1", "me-south-1"]
+    assert set(rows.loc[rows.region != "", "evidence"]) == {"text"}
+    rows = imp[imp.incident_id == "s3-us-standard|1488310593"]
+    assert rows[["service", "region"]].values.tolist() == [["s3", "us-east-1"]]

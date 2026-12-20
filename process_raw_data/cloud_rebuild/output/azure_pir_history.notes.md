@@ -95,5 +95,13 @@ Cannot conclude:
   2023-12, 2024-05) are not proof that nothing happened.
 - Posts that Azure removed before the Nov 2024 / May 2025 pulls cannot be recovered for this window.
 
+## Phase 2: severity, precision, impacts
+- `severity` is "" for every post: Azure posts carry no level. azure_incidents takes it from a matched
+  dashboard outage (`severity_from_dashboard`).
+- `start_precision_min` / `end_precision_min` = 1 when the time was parsed from the text (all Azure text
+  times are stated to the minute, even when "approximately"), NA when there is no such time.
+- `output/azure_pir_history_impacts.parquet`: one row per post region (region "" when none), service "" (posts have
+  no service field), the post's times and precision, evidence `post`. 231 rows.
+
 ## Limitations
 - One-off pulls: no first/last seen, no edit history; only posts the API still listed.

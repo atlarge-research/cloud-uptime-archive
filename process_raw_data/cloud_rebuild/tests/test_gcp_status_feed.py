@@ -436,3 +436,71 @@ def test_us_region_wording_not_mapped():
     # 'Google Cloud Storage in the US region' is ambiguous (not 'multi-region') -> no location
     r = final("storage/18001").loc["storage/18001"]
     assert (r.regions, r.location_source) == ("", "none")
+
+
+# --- phase 2: severity, precision, impacts ---------------------------------------------
+
+def test_severity_mapping_and_precision(df):
+    assert gs_map() == {"low": "informational", "medium": "degraded", "high": "outage"}
+    r = df.loc["cloud-networking/18012"]  # severity high
+    assert (r.severity_raw, r.severity) == ("high", "outage")
+    assert (r.start_precision_min, r.end_precision_min) == (1, 1)
+    out = g.build_from_docs([doc("v1_old_first")])  # no end yet
+    assert out.start_precision_min[0] == 1 and pd.isna(out.end_precision_min[0])
+
+
+def gs_map():
+    return dict(g.SEVERITY)
+
+
+def test_severity_matches_status_impact_in_new_records():
+    impact = {"SERVICE_INFORMATION": "informational", "SERVICE_DISRUPTION": "degraded", "SERVICE_OUTAGE": "outage"}
+    recs = [f["record"] for f in FINAL.values() if f["record"].get("status_impact")]
+    assert len(recs) >= 5
+    for r in recs:
+        assert g.SEVERITY[r["severity"]] == impact[r["status_impact"]]
+
+
+@pytest.fixture(scope="module")
+def impacts():
+    inc, imp = g.build_from_docs([doc(n) for n in ALL], impacts=True)
+    assert schema.validate(inc) == [] and schema.validate_impacts(imp, inc) == []
+    return inc, imp
+
+
+def test_impacts_one_row_per_region(impacts):
+    inc, imp = impacts
+    rows = imp[imp.incident_id == "fmEL9i2fArADKawkZAa2"]  # 24 products, 1 feed region -> 1 row
+    products = [p["title"] for p in next(r for r in doc("v6_new_2022")[2] if r["id"] == "fmEL9i2fArADKawkZAa2")["affected_products"]]
+    assert len(rows) == 1 and rows.region.iloc[0] == "europe-west2"
+    assert rows.service.iloc[0] == ";".join(sorted(set(products))) and rows.evidence.iloc[0] == "feed_unpaired"
+    assert (rows.start_time == ts("2022-07-19 13:33")).all() and set(rows.severity) == {"degraded"}
+    multi = imp[imp.incident_id == "VyXTBnEn61WzRiTBw3AA"]  # Cloud Spanner, nam8 + us-west1
+    assert sorted(multi.region) == ["nam8", "us-west1"] and set(multi.service) == {"Cloud Spanner"}
+
+
+def test_impacts_text_regions_and_no_region(impacts):
+    inc, imp = impacts
+    t = imp[imp.incident_id == "cloud-sql/20006"]  # 'europe-west2-a' in the title
+    assert list(zip(t.service, t.region, t.evidence)) == [("Google Cloud SQL", "europe-west2", "text")]
+    n = imp[imp.incident_id == "zall/20013"]  # no location (global, none listed)
+    assert list(zip(n.region, n.evidence)) == [("", "feed_unpaired")]
+    assert set(imp.incident_id) == set(inc.incident_id)
+    assert (imp.metro == "").all() and (imp.country == "").all() and (imp.subdivision == "").all()
+
+
+def test_impacts_text_multi_region():
+    inc, imp = g.build_from_docs([(FINAL["cloud-datastore/21001"]["first_seen"], FINAL["cloud-datastore/21001"]["last_seen"],
+                                   [rec("cloud-datastore/21001")])], impacts=True)
+    assert list(zip(imp.region, imp.evidence)) == [("us", "text")]
+
+
+def test_impacts_rows_equal_regions(impacts):
+    inc, imp = impacts
+    per = imp.groupby("incident_id").size()
+    nreg = inc.set_index("incident_id")["regions"].map(lambda r: max(1, len([x for x in r.split(";") if x])))
+    assert (per.sort_index() == nreg.sort_index()).all()
+    # a multi-product incident with several feed regions: one row per region, same product list
+    inc2, imp2 = g.build_from_docs([(FINAL["pZF1y9HXi6LpyKDuCDf7"]["first_seen"], FINAL["pZF1y9HXi6LpyKDuCDf7"]["last_seen"],
+                                     [rec("pZF1y9HXi6LpyKDuCDf7")])], impacts=True)
+    assert len(imp2) == len(inc2.regions[0].split(";")) and imp2.service.nunique() == 1

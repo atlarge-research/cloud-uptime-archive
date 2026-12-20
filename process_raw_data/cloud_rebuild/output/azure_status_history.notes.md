@@ -120,6 +120,14 @@ Incidents posted on the Azure status history page, rebuilt from the hourly `hist
   East US 2 2025-01-08 match to the minute. The list calls MFA and DNS global; the posts do not say
   so, so scope stays unspecified.
 
+## Phase 2: severity, precision, impacts
+- `severity` is "" for every post: Azure posts carry no level. azure_incidents takes it from a matched
+  dashboard outage (`severity_from_dashboard`).
+- `start_precision_min` / `end_precision_min` = 1 when the time was parsed from the text (all Azure text
+  times are stated to the minute, even when "approximately"), NA when there is no such time.
+- `output/azure_status_history_impacts.parquet`: one row per post region (region "" when none), service "" (posts have
+  no service field), the post's times and precision, evidence `post`. 285 rows.
+
 ## Limitations
 - Only what the page showed while snapshotted (old site ~90 days, so nothing is lost at hourly cadence).
 - Without tracking IDs, a post re-created with a new title, a new date and an unrelated-looking window

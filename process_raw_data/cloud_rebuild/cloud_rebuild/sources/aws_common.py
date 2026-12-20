@@ -172,6 +172,62 @@ def locate(primary: str, extra: set, final_text: str, raw: str, earlier: list[st
     return {"regions": ";".join(regs), "location_raw": ";".join(names), "location_source": src, "scope": scope}
 
 
+# --------------------------------------------------------------------------- severity / impacts
+
+# AWS status levels. Legend of the old Service Health Dashboard (snapshot
+# 20190112T030001/global-status.html, status0..3.gif): 0 "Service is operating normally",
+# 1 "Informational message", 2 "Service degradation", 3 "Service disruption". The Health
+# Dashboard history uses the same 0-3 codes (and the same values for the 63 events also in
+# the old feed). 0 is not an impact level -> "".
+SEVERITY = {"1": "informational", "2": "degraded", "3": "outage"}
+
+
+def severity(level: str) -> str:
+    return SEVERITY.get(str(level).strip(), "")
+
+
+def service_base(service: str) -> str:
+    """Service key without its region suffix ('ec2-us-east-1' -> 'ec2', 's3-us-standard' -> 's3')."""
+    if service in SERVICE_REGION_ALIASES:
+        return service.split("-")[0]
+    m = SERVICE_REGION_RE.search(service)
+    return service[:m.start()] if m and m.group(1) in REGIONS else service
+
+
+def impacts(incidents, extra: dict | None = None):
+    """Impact rows (incident x service x region) for AWS incidents.
+
+    The posting service key gives (service, region of the key) with evidence service_id
+    (region "" for keys without a region); regions added from the text are rows of the
+    same service with evidence text. extra[incident_id] = [(service key, severity_raw)]
+    adds structured rows (Health Dashboard impacted services, evidence service_id).
+    Times, precision and severity are the incident's (AWS gives no per-service times).
+    """
+    import pandas as pd
+
+    rows = []
+    for r in incidents.itertuples(index=False):
+        base = dict(provider="aws", incident_id=r.incident_id, start_time=r.start_time, end_time=r.end_time,
+                    start_precision_min=r.start_precision_min, end_precision_min=r.end_precision_min)
+        seen = set()
+
+        def add(service, region, sev_raw, evidence):
+            key = (service, region)
+            if key in seen:
+                return
+            seen.add(key)
+            rows.append({**base, "service": service, "region": region, "severity_raw": sev_raw,
+                         "severity": severity(sev_raw), "evidence": evidence})
+
+        svc, primary = service_base(r.service_id), service_region(r.service_id)
+        add(svc, primary, r.severity_raw, "service_id")
+        for reg in [x for x in r.regions.split(";") if x and x != primary]:
+            add(svc, reg, r.severity_raw, "text")
+        for key, sev_raw in (extra or {}).get(r.incident_id, []):
+            add(service_base(key), service_region(key), sev_raw or r.severity_raw, "service_id")
+    return pd.DataFrame(rows)
+
+
 # --------------------------------------------------------------------------- text helpers
 
 
@@ -236,6 +292,7 @@ class Point:
     day: int | None = None
     year: int | None = None
     flags: list = field(default_factory=list)
+    minute_given: bool = True  # False for "9 AM" (precision one hour)
 
     @property
     def has_date(self) -> bool:
@@ -272,6 +329,7 @@ def point_from_match(m: re.Match, p: str) -> Point | None:
     day = g("day1") or g("day2") or g("day3")
     year = g("year1") or g("year2")
     pt = Point(h, mi, mer, _zone_offset(g("zone")))
+    pt.minute_given = g("mi") is not None
     if mon:
         pt.month, pt.day = MONTHS[mon.lower().rstrip(".")], int(day)
         pt.year = int(year) if year else None
@@ -280,7 +338,7 @@ def point_from_match(m: re.Match, p: str) -> Point | None:
 
 def _set_meridiem(pt: Point, mer: str) -> Point:
     h = pt.hour % 12 + (12 if mer == "PM" else 0)
-    return Point(h, pt.minute, mer, pt.offset, pt.month, pt.day, pt.year, list(pt.flags))
+    return Point(h, pt.minute, mer, pt.offset, pt.month, pt.day, pt.year, list(pt.flags), pt.minute_given)
 
 
 def _local_dt(d: date, pt: Point, offset: float) -> datetime:
@@ -372,11 +430,13 @@ class TextTimes:
     end: datetime | None = None
     kind: str = ""                 # range | onset | end_only | ''
     flags: list = field(default_factory=list)
+    start_prec: int | None = None  # minutes (1 or 60)
+    end_prec: int | None = None
 
 
 @dataclass
 class Evidence:
-    ranges: list = field(default_factory=list)     # (start, end) of this incident's ranges
+    ranges: list = field(default_factory=list)     # (start, end, start_prec, end_prec) of this incident's ranges
     onsets: list = field(default_factory=list)
     cessations: list = field(default_factory=list)
     flags: list = field(default_factory=list)
@@ -411,6 +471,7 @@ def _range(m: re.Match, ref: datetime, default_offset: float, flags: list) -> tu
     if a.meridiem is None or b.meridiem is None:
         flags.append("meridiem_unknown")
         return None
+    prec = (_precision(a), _precision(b))
     r = _resolve_range(a, b, ref, off_a, off_b)
     if r is None:
         return None
@@ -421,9 +482,14 @@ def _range(m: re.Match, ref: datetime, default_offset: float, flags: list) -> tu
             r2 = _resolve_range(a, b, ref, default_offset if off_a == off_b else off_a, default_offset)
             if r2 is not None:
                 flags.append("zone_corrected")
-                return r2
+                return r2 + prec
         flags.append("zone_mismatch")
-    return r
+    return r + prec
+
+
+def _precision(pt: Point) -> int:
+    """Resolution of a written time in minutes: 1 for "9:37 AM", 60 for "9 AM"."""
+    return 1 if pt.minute_given else 60
 
 
 def _resolve_range(a: Point, b: Point, ref: datetime, off_a: float, off_b: float) -> tuple | None:
@@ -498,9 +564,9 @@ def evidence(text: str, ref: datetime, default_offset: float) -> Evidence:
             cess = (CESS_PRE_RE.search(pre) or (AT_PRE_RE.search(pre) and FULL_RE.search(ctx))) \
                 and not PARTIAL_RE.search(rest) and not FUTURE_RE.search(ctx)
             if onset:
-                ev.onsets.append(t)
+                ev.onsets.append((t, _precision(pt)))
             elif cess:
-                ev.cessations.append(t)
+                ev.cessations.append((t, _precision(pt)))
             else:
                 continue
             if pt.offset is None:
@@ -524,19 +590,33 @@ def times_from_updates(updates: list[tuple[datetime, float, str]]) -> TextTimes:
     main = next((i for i in range(len(evs) - 1, -1, -1) if evs[i].ranges or evs[i].onsets), None)
     if main is not None:
         ev = evs[main]
-        starts = [s for s, _ in ev.ranges] + ev.onsets
-        ends = [e for _, e in ev.ranges] + ev.cessations + [c for later in evs[main + 1:] for c in later.cessations]
+        starts = [(s_, ps) for s_, _, ps, _ in ev.ranges] + ev.onsets
+        ends = [(e, pe) for _, e, _, pe in ev.ranges] + ev.cessations + [c for later in evs[main + 1:] for c in later.cessations]
         own = [f for f in ev.flags if f not in ("unrelated_range_ignored",)]
         fl = own + [f for f in flags if f == "unrelated_range_ignored"]
-        if ev.ranges and ev.onsets and min(ev.onsets) < min(s for s, _ in ev.ranges):
+        if ev.ranges and ev.onsets and min(ev.onsets)[0] < min(r[0] for r in ev.ranges):
             fl.append("onset_before_range")
-        return TextTimes(min(starts), max(ends) if ends else None, "range" if ev.ranges else "onset",
-                         list(dict.fromkeys(fl)))
+        start = min(starts, key=lambda x: (x[0], x[1]))
+        end = max(ends, key=lambda x: (x[0], -x[1])) if ends else (None, None)
+        return TextTimes(start[0], end[0], "range" if ev.ranges else "onset", list(dict.fromkeys(fl)), start[1], end[1])
     cess = [c for ev in evs for c in ev.cessations]
     if cess:
         last = next(ev for ev in reversed(evs) if ev.cessations)
-        return TextTimes(None, max(last.cessations), "end_only", list(dict.fromkeys(flags)))
+        end = max(last.cessations, key=lambda x: (x[0], -x[1]))
+        return TextTimes(None, end[0], "end_only", list(dict.fromkeys(flags)), None, end[1])
     return TextTimes(flags=list(dict.fromkeys(f for f in flags if f == "unrelated_range_ignored")))
+
+
+def precision(tt: TextTimes, time_source: str) -> tuple:
+    """(start_precision_min, end_precision_min): the written resolution of text times; None
+    where the time is a notification fallback (it does not measure the impact)."""
+    if time_source == "text":
+        return tt.start_prec, tt.end_prec
+    if time_source == "text+notification":
+        return tt.start_prec, None
+    if time_source == "notification+text":
+        return None, tt.end_prec
+    return None, None
 
 
 def finish_times(tt: TextTimes, first_note, last_note) -> tuple:

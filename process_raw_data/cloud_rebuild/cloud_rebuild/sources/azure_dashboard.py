@@ -64,6 +64,18 @@ PARSER_VERSION = 3
 CACHE = config.WORK / f"azure_dashboard_states_v{PARSER_VERSION}.parquet"
 
 LEVELS = {"Information": 1, "Warning": 2, "Error": 3, "Critical": 3}
+# Dashboard icon -> common severity. The icons follow the Azure Service Health event levels
+# (https://learn.microsoft.com/en-us/azure/service-health/metadata-filter): Informational = no current
+# availability impact; Warning = potential problems that could affect availability or performance;
+# Critical = widespread problems (the old dashboard's red "Error" icon is the same level).
+SEVERITY = {"Information": "informational", "Warning": "degraded", "Error": "outage", "Critical": "outage"}
+
+
+def precision_min(hours) -> object:
+    """Polling bound in minutes (NA when unknown)."""
+    if hours is None or pd.isna(hours):
+        return pd.NA
+    return int(round(hours * 60))
 GAP = pd.Timedelta(hours=3.5)
 
 _ACTIVE_RE = re.compile(rb'class="status-cell"[^>]*>\s*<span[^>]*data-label="?(?:Information|Warning|Error|Critical)')
@@ -396,6 +408,9 @@ def build_rows(incs: list[dict], banner_timeline: list[tuple], raw_headers: dict
             "title": f"{inc['service']} - {top} - {', '.join(cols)}",
             "description": "\n".join(desc_parts),
             "severity_raw": top,
+            "severity": SEVERITY[top],
+            "start_precision_min": precision_min(start_unc),
+            "end_precision_min": precision_min(end_unc),
             "start_time": inc["first_seen"],
             "end_time": inc["end"],
             "time_source": "snapshot",
@@ -416,6 +431,9 @@ def build_rows(incs: list[dict], banner_timeline: list[tuple], raw_headers: dict
             "_codes": codes,
             "_cols": cols,
             "_cells": [(iv["key"][1], iv["first_seen"], iv["end"]) for iv in ivs],
+            "_ivs": [{"key": iv["key"][1], "level": iv["key"][2], "first_seen": iv["first_seen"],
+                      "last_seen": iv["last_seen"], "end": iv["end"], "prev": iv["prev_snapshot"],
+                      "censored": _censored(iv["flags"])} for iv in ivs],
         })
     df = pd.DataFrame(rows)
     if len(df):
@@ -760,6 +778,9 @@ def group_outages(cells: pd.DataFrame, banner_timeline: list[tuple]) -> pd.DataF
             "title": title,
             "description": "\n".join(desc),
             "severity_raw": top,
+            "severity": SEVERITY[top],
+            "start_precision_min": precision_min(first["_start_unc"]),
+            "end_precision_min": pd.NA if censored else precision_min(last["_end_unc"]),
             "start_time": first["start_time"],
             "end_time": last["end_time"],
             "time_source": "snapshot",
@@ -912,6 +933,9 @@ def banner_only_outages(recs, threads, per, find, btimes, canonical, group_tids,
             "description": f"Banner [{banner['level']}] {banner['title']}" + (f" (Tracking ID {ids})" if ids else "")
                            + f": {banner['text']}\n(no status icon changed while this banner was shown)",
             "severity_raw": top,
+            "severity": "",  # the banner icon is not the impact level (see notes)
+            "start_precision_min": precision_min(start_unc),
+            "end_precision_min": precision_min(end_unc),
             "start_time": first, "end_time": end, "time_source": "snapshot",
             "time_flags": ";".join(dict.fromkeys(flags)),
             "first_seen": first, "last_seen": last,
@@ -927,7 +951,7 @@ def banner_only_outages(recs, threads, per, find, btimes, canonical, group_tids,
 
 
 def _write(df: pd.DataFrame, name: str) -> pd.DataFrame:
-    drop = {"_codes", "_cols", "_banner"} | ({"_cells"} if name == CELLS_SOURCE else set())
+    drop = {"_codes", "_cols", "_banner", "_ivs"} | ({"_cells"} if name == CELLS_SOURCE else set())
     extra = df[[c for c in df.columns if c.startswith("_") and c not in drop]]
     out = schema.conform(df)
     problems = schema.validate(out)
@@ -935,6 +959,55 @@ def _write(df: pd.DataFrame, name: str) -> pd.DataFrame:
     out.to_parquet(config.OUTPUT / f"{name}.parquet", index=False)
     pd.concat([out[["incident_id"]], extra], axis=1).to_parquet(config.WORK / f"{name}.extra.parquet", index=False)
     return out
+
+
+def _ipre(prev, first) -> object:
+    return precision_min((first - prev).total_seconds() / 3600) if prev is not None and not pd.isna(prev) else pd.NA
+
+
+def cell_impacts(cells: pd.DataFrame, outages: pd.DataFrame) -> pd.DataFrame:
+    """Impact rows keyed to the dashboard outages: one row per (service, region) interval from the
+    cells (overlapping/adjacent intervals of one service-region pair at different levels combined,
+    severity = highest), own start/end and polling precision, evidence dashboard_cell; non-regional
+    columns give region "". Banner-only outages: one row per banner region (or region ""), no service,
+    the outage's times, evidence post."""
+    by_cell = {r["incident_id"]: r for r in cells.to_dict("records")}
+    rows = []
+    for o in outages.to_dict("records"):
+        members = [by_cell[c] for c in o["_cells"].split(";") if c]
+        if not members:
+            for reg in (o["regions"].split(";") if o["regions"] else [""]):
+                rows.append({"provider": "azure", "incident_id": o["incident_id"], "service": "", "region": reg,
+                             "start_time": o["start_time"], "end_time": o["end_time"],
+                             "start_precision_min": o["start_precision_min"], "end_precision_min": o["end_precision_min"],
+                             "severity": o["severity"], "severity_raw": o["severity_raw"], "evidence": "post"})
+            continue
+        pairs = defaultdict(list)
+        for m in members:
+            for iv in m["_ivs"]:
+                reg = iv["key"] if iv["key"] in ac.REGION_NAMES else ""
+                pairs[(m["service_name"], reg)].append(iv)
+        for (svc, reg), ivs in sorted(pairs.items()):
+            ivs = sorted(ivs, key=lambda x: (x["first_seen"], x["end"], x["level"]))
+            chain = []
+            for iv in ivs:
+                if chain and iv["first_seen"] <= max(x["end"] for x in chain[-1]):
+                    chain[-1].append(iv)
+                else:
+                    chain.append([iv])
+            for c in chain:
+                first = min(c, key=lambda x: x["first_seen"])
+                last = max(c, key=lambda x: (x["end"], x["last_seen"]))
+                top = max((x["level"] for x in c), key=_level_key)
+                rows.append({
+                    "provider": "azure", "incident_id": o["incident_id"], "service": svc, "region": reg,
+                    "start_time": first["first_seen"], "end_time": last["end"],
+                    "start_precision_min": _ipre(first["prev"], first["first_seen"]),
+                    "end_precision_min": pd.NA if last["censored"] else
+                        precision_min((last["end"] - last["last_seen"]).total_seconds() / 3600),
+                    "severity": SEVERITY[top], "severity_raw": top, "evidence": "dashboard_cell",
+                })
+    return pd.DataFrame(rows)
 
 
 def load_timeline():
@@ -975,6 +1048,11 @@ def run() -> pd.DataFrame:
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     cells_out = _write(cells, CELLS_SOURCE)
     out = _write(outages, SOURCE)
+    imp = schema.conform(cell_impacts(cells, outages), schema.IMPACT_COLUMNS)
+    problems = schema.validate_impacts(imp, out)
+    assert problems == [], problems
+    imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
+    print(f"{SOURCE}_impacts: {len(imp)} rows ({imp['evidence'].value_counts().to_dict()})")
     allcols = {c for st in states.values() for _, c, _ in st}
     print("columns without region code:", sorted(c for c in allcols if c not in ac.REGION_NAMES))
     print(f"{SOURCE}: {len(intervals)} intervals, {len(cells_out)} per-service incidents, {len(out)} outages")

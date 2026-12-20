@@ -136,6 +136,29 @@ Cannot conclude:
   2023-12, 2024-05).
 - Posts Azure removed before the pulls.
 
+## Phase 2: severity, precision, impacts
+- `severity` from the dashboard icon: Information -> informational, Warning -> degraded, Error /
+  Critical -> outage (highest level of the cells). Source: the Azure Service Health event levels
+  (https://learn.microsoft.com/en-us/azure/service-health/metadata-filter): "Informational: There's no
+  current service availability impact, but there's a potential for future problems"; "Warning:
+  Potential service problems in a region could affect availability or performance"; "Critical: ...
+  Widespread problems affect multiple regions or services". The status page legend itself only names
+  the levels (old site: Good / Warning / Error / Information; new: Good / Information / Warning /
+  Critical); the red "Error" icon of 2017-2019 is the Critical level. Caveat: Azure marks real outages
+  Warning too (AAD 2020-09-28 was Warning), so `degraded` here is "Azure's middle level", not a
+  measured partial impact. Banner-only rows: severity "" (severity_raw keeps the banner icon; the new
+  site shows most banners with the Information icon).
+- `start_precision_min` / `end_precision_min` = the actual polling bounds in minutes (first_seen -
+  previous valid poll; end - last poll showing it): 60 on the hourly schedule, ~178 (2 h 58 min) on the
+  3-hourly one, 120 after a missed hourly poll; NA when the bound is unknown (first archive snapshot) or
+  the end is censored (`end_censored`).
+- `output/azure_dashboard_impacts.parquet` (keyed to the outage ids): one row per (service, region)
+  interval from the cells - overlapping intervals of one pair at different levels combined, severity
+  the highest - with its own start, end and polling precision, evidence `dashboard_cell`; non-regional
+  columns give region "". Banner-only outages: one row per banner region (or region ""), no service,
+  evidence `post`. 4437 rows (4361 dashboard_cell, 76 post).
+- The combined Azure release file is azure_incidents / azure_impacts (see azure_incidents.notes.md).
+
 ## Limitations
 - Shows what Azure chose to mark on the public dashboard; many incidents were communicated only via
   Service Health, especially 2021-2022.

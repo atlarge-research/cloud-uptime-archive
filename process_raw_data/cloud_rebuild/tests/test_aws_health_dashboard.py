@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from cloud_rebuild import schema
+from cloud_rebuild.sources import aws_common as ac
 from cloud_rebuild.sources import aws_health_dashboard as hd
 
 FIX = Path(__file__).parent / "fixtures" / "aws_health_dashboard"
@@ -110,3 +111,32 @@ def test_explicit_region_list_added_to_regional_key(built):
     assert r.regions == "us-east-1;us-east-2;us-west-2" and r.scope == "multi_region"
     assert r.location_source == "text"
     assert (r.start_time, r.end_time) == (T("2025-02-12 21:34"), T("2025-02-12 23:06"))
+
+
+# ---------------------------------------------------------------- phase 2: severity, precision, impacts
+
+
+def test_severity_and_precision(built):
+    raw, df = built
+    r = raw.loc["multipleservices-us-east-1|1722379253"]  # status "2"
+    assert (r.severity_raw, r.severity) == ("2", "degraded")
+    assert r.start_precision_min == 1 and pd.isna(r.end_precision_min)  # end = last notification
+
+
+def test_impacts_use_impacted_services(built):
+    raw, df = built
+    imp = schema.conform(ac.impacts(df, dict(zip(raw.index, raw["_impacted"]))), schema.IMPACT_COLUMNS)
+    assert schema.validate_impacts(imp, df) == []
+    rows = imp[imp.incident_id == "apigateway-eu-west-1|1652721211"].set_index("service")
+    assert set(rows.index) == {"apigateway", "cognito", "certificatemanager", "servicecatalog", "appsync", "fis",
+                               "eks", "sagemaker"}
+    assert set(rows.region) == {"eu-west-1"} and set(rows.evidence) == {"service_id"}
+    # per-service level from impacted_services "max"
+    assert rows.loc["cognito", "severity_raw"] == "1"
+    k = imp[imp.incident_id == "multipleservices-us-east-1|1722379253"].set_index("service")
+    assert k.loc["multipleservices", "severity"] == "degraded" and k.loc["kinesis", "region"] == "us-east-1"
+    assert k.loc["iam", "region"] == ""  # global service in the impacted list
+    b = imp[imp.incident_id == "bedrock-us-west-2|1739401869"]
+    assert sorted(map(tuple, b[["service", "region", "evidence"]].values.tolist())) == [
+        ("bedrock", "us-east-1", "text"), ("bedrock", "us-east-2", "text"), ("bedrock", "us-west-2", "service_id"),
+        ("qbusiness", "us-west-2", "service_id")]

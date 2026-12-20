@@ -377,6 +377,9 @@ def build_rows(incs: list[dict], source: str = SOURCE) -> pd.DataFrame:
             "incident_id": f"azure:{base}",
             "title": it["title"],
             "description": desc,
+            "severity": "",  # posts have no level; azure_incidents takes it from a matched dashboard outage
+            "start_precision_min": ac.text_precision(tf["start_time"], tf["end_time"])[0],
+            "end_precision_min": ac.text_precision(tf["start_time"], tf["end_time"])[1],
             "start_time": tf["start_time"],
             "end_time": tf["end_time"],
             "time_source": tf["time_source"],
@@ -420,6 +423,10 @@ def run() -> pd.DataFrame:
     assert problems == [], problems
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     out.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
+    imp = schema.conform(ac.post_impacts(out), schema.IMPACT_COLUMNS)
+    problems = schema.validate_impacts(imp, out)
+    assert problems == [], problems
+    imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     pd.concat([out[["incident_id"]], extra], axis=1).to_parquet(config.WORK / f"{SOURCE}.extra.parquet", index=False)
     print(f"{SOURCE}: {len(out)} incidents")
     print(year_summary(out).to_string())

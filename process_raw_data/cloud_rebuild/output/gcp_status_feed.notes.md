@@ -3,7 +3,9 @@
 Source: snapshot `json-feed.html` of status.cloud.google.com, 2150 distinct versions
 (Nov 2017 - 26 Apr 2025). Code: `cloud_rebuild/sources/gcp_status_feed.py`, `gcp_common.py`.
 Comparison: `python -m cloud_rebuild.sources.gcp_compare <dir with 20xx_fixed_infra_cloud.parquet>`.
-Tests: `tests/test_gcp_status_feed.py` (61 tests). Fixtures are 7 trimmed real versions plus
+Outputs: `output/gcp_status_feed.parquet` (incidents) and `output/gcp_status_feed_impacts.parquet`
+(impacts, schema.IMPACT_COLUMNS).
+Tests: `tests/test_gcp_status_feed.py` (67 tests). Fixtures are 7 trimmed real versions plus
 `final_records.json` and `final_records_2.json`, which hold the real final records of 22 incidents
 named in the code and data reviews.
 
@@ -108,6 +110,72 @@ named in the code and data reviews.
   | `text_window_differs` | 44 | see below |
   | `text_onset_earlier` / `text_onset_later` | 253 / 40 | see below |
   | `linked_to:<id>` / `possible_duplicate_of:<id>` | 198 / 20 rows | see relations above |
+
+## Severity and time precision
+- `severity` from the feed `severity`:
+
+  | feed severity | dashboard label | severity |
+  |---|---|---|
+  | `low` | Service information | informational |
+  | `medium` | Service disruption | degraded |
+  | `high` | Service outage | outage |
+
+  Checks:
+  - In all 980 new-format records (2020-06 on), `severity` and `status_impact` agree 1:1:
+    low = SERVICE_INFORMATION (502), medium = SERVICE_DISRUPTION (395), high = SERVICE_OUTAGE (83).
+  - The status-dashboard legend (Google's dashboard help,
+    https://docs.cloud.google.com/looker/docs/status-dashboard-help) defines the labels:
+    "Service information: the product has a service information update"; "Service disruption:
+    major features in the product are unavailable or affected by a known issue"; "Service outage:
+    the product is inaccessible to all users".
+  - Google does not publish a schema for the JSON `severity` field itself. Old-format records
+    (2016-2021) have no `status_impact`, so the same mapping is applied to them unchecked.
+
+  Note: updates carry their own status. 2 low and 3 medium incidents have an update with
+  SERVICE_OUTAGE; the incident-level value is kept.
+- Counts by year (informational / degraded / outage): 2016 3/1/2, 2017 12/34/24, 2018 0/66/30,
+  2019 0/121/23, 2020 0/138/11, 2021 0/137/8, 2022 118/63/23, 2023 268/59/12, 2024 91/44/28,
+  2025 12/4/3. `informational` exists only in 2016-2017 and from 2022-05 (see the 2023 note below).
+- `start_precision_min` / `end_precision_min` = 1. Feed `begin`/`end` are timestamps to the
+  second. End precision is NA when there is no end (10 rows). This is the resolution of GCP's
+  own timestamp, not its accuracy: `begin` is often later than the onset in the text (see
+  `text_onset_earlier`).
+
+## Impacts table (output/gcp_status_feed_impacts.parquet)
+One row per incident x region. An incident with no region gets one row with region ''.
+Every incident has at least one row.
+- **service**: the incident's products, sorted and `;`-joined. These are the `affected_products`
+  titles in the new format; in the old format, the one service_name. **For GCP, `service` can list
+  several products**, because the feed does not pair products with locations: it lists the
+  affected products and the affected locations separately, never "product X in region Y".
+  Crossing them would claim pairs GCP never states, so it is not done. 2516 rows list more than
+  one product.
+- **region**: each code in the incident's `regions`, including GCP multi-region codes (`us`,
+  `eu`, `nam5`, ...).
+- **evidence**:
+  - `feed_unpaired`: the regions come from the feed location fields.
+  - `text`: the regions come from the incident text.
+  - Rows without a region use `feed_unpaired`: the product list comes from the feed.
+- **Times, precision and severity**: the incident's (the feed has no per-product or per-region times).
+- metro / subdivision / country are left empty (filled by the outputs stage).
+- 8421 rows for 1335 incidents. Median 1 row per incident, mean 6.3, max 48 (= regions listed).
+  547 rows have no region; 61 region codes; 253 distinct `service` values.
+
+  | year | feed_unpaired | text |
+  |---|---|---|
+  | 2016 | 6 | 0 |
+  | 2017 | 56 | 34 |
+  | 2018 | 67 | 42 |
+  | 2019 | 103 | 65 |
+  | 2020 | 94 | 113 |
+  | 2021 | 63 | 220 |
+  | 2022 | 1982 | 23 |
+  | 2023 | 3781 | 3 |
+  | 2024 | 1547 | 2 |
+  | 2025 | 220 | 0 |
+
+  Region lists are still product-wide (see limitations), so many rows mean "the product is
+  offered there", not "this region was hit". Use `scope`, or weight per incident, for breadth.
 
 ## Impact window stated in the text (flag only)
 Only incident-level windows with an explicit time zone are used:

@@ -91,6 +91,7 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
     last = updates[-1][0] if updates else None
     tt = ac.times_from_updates(updates)
     start, end, src, flags = ac.finish_times(tt, first, last)
+    sprec, eprec = ac.precision(tt, src)
     if ac.is_informational(str(ev.get("summary") or (log[-1].get("summary") if log else "") or ""), updates):
         flags.append("informational_post")
 
@@ -112,7 +113,11 @@ def build_event(service: str, ev: dict, overview: dict) -> dict:
     return {
         "provider": "aws", "source": SOURCE, "incident_id": f"{service}|{ev['date']}",
         "service_id": service, "service_name": ov.get("service_name", ""),
-        "title": ac.strip_html(str(title)), "description": text_all, "severity_raw": str(ev.get("status", "")),
+        "title": ac.strip_html(str(title)), "description": text_all,
+        "severity_raw": str(ev.get("status", "")), "severity": ac.severity(str(ev.get("status", ""))),
+        "start_precision_min": sprec, "end_precision_min": eprec,
+        # impacted services with their own peak level ("max"), for the impacts table
+        "_impacted": [(k, str((v or {}).get("max", ""))) for k, v in sorted(impacted.items())],
         "start_time": start, "end_time": end, "time_source": src, "time_flags": ";".join(dict.fromkeys(flags)),
         "first_notification": first, "last_notification": last,
         "follow_up": len(log) == 1 and bool(ac.INFO_RE.search(updates[0][2])) and "aws.amazon.com/message" in updates[0][2],
@@ -158,7 +163,21 @@ def run() -> pd.DataFrame:
     df = schema.conform(raw)
     problems = schema.validate(df)
     assert problems == [], problems
+    imp = build_impacts(raw, df)
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     df.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
+    imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summary(df)
+    print(f"{SOURCE}_impacts: {len(imp)} rows; evidence {imp['evidence'].value_counts().to_dict()}; "
+          f"severity {df['severity'].value_counts().to_dict()}")
     return df
+
+
+def build_impacts(raw: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
+    """Posting service + regions from the text + every impacted service of the event (its region
+    from the service key, its level from the event's impacted_services 'max')."""
+    extra = dict(zip(raw["incident_id"], raw["_impacted"]))
+    imp = schema.conform(ac.impacts(df, extra), schema.IMPACT_COLUMNS)
+    problems = schema.validate_impacts(imp, df)
+    assert problems == [], problems
+    return imp

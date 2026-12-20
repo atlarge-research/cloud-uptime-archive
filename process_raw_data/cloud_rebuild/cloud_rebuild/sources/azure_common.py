@@ -974,3 +974,35 @@ def _strip_negated(text: str) -> str:
             pos = n.end()
     out.append(t[pos:])
     return "".join(out)
+
+
+# ---------------------------------------------------------------------------------------------
+# Phase 2 helpers: precision, impacts for posts
+# ---------------------------------------------------------------------------------------------
+
+def text_precision(start, end) -> tuple:
+    """Times parsed from a post are stated to the minute: precision 1, NA when there is no time."""
+    return (1 if start is not None and not pd_isna(start) else NA_INT,
+            1 if end is not None and not pd_isna(end) else NA_INT)
+
+
+import pandas as _pd  # noqa: E402
+
+NA_INT = _pd.NA
+
+
+def pd_isna(x) -> bool:
+    return bool(_pd.isna(x))
+
+
+def post_impacts(incidents) -> "_pd.DataFrame":
+    """One impact row per post region (region "" when none), service = the post's service_name (empty
+    for Azure posts), the post's times, evidence post."""
+    rows = []
+    for r in incidents.to_dict("records"):
+        for reg in (r["regions"].split(";") if r["regions"] else [""]):
+            rows.append({"provider": "azure", "incident_id": r["incident_id"], "service": r["service_name"],
+                         "region": reg, "start_time": r["start_time"], "end_time": r["end_time"],
+                         "start_precision_min": r["start_precision_min"], "end_precision_min": r["end_precision_min"],
+                         "severity": r["severity"], "severity_raw": r["severity_raw"], "evidence": "post"})
+    return _pd.DataFrame(rows)

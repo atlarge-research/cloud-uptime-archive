@@ -256,6 +256,11 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
             flags.append("informational_post")
         tt = ac.times_from_updates(p["updates"])
         start, end, src, tflags = ac.finish_times(tt, p["first_update"], p["last_update"])
+        sprec, eprec = ac.precision(tt, src)
+        # Peak level over all versions: `current` entries drop to "0" when resolved, archived
+        # entries keep the level of the post.
+        levels = [int(x) for x in g["status"] if str(x).isdigit()]
+        peak = str(max(levels)) if levels else str(r.status)
         m = re.search(r"\(([^()]*)\)\s*$", r.service_name)
         loc = ac.locate(ac.service_region(service), set(), ac.final_account(p["updates"]),
                         m.group(1) if m else "", earlier=[u[2] for u in p["updates"]])
@@ -263,7 +268,9 @@ def build(entries: pd.DataFrame, stats: dict | None = None) -> pd.DataFrame:
             "provider": "aws", "source": SOURCE,
             "incident_id": f"{service}|{r.date}" + (f"#p{r.post_no}" if r.post_no else ""),
             "service_id": service, "service_name": r.service_name,
-            "title": p["post_title"] or ac.strip_html(r.summary), "description": p["plain"], "severity_raw": r.status,
+            "title": p["post_title"] or ac.strip_html(r.summary), "description": p["plain"],
+            "severity_raw": peak, "severity": ac.severity(peak),
+            "start_precision_min": sprec, "end_precision_min": eprec,
             "start_time": start, "end_time": end, "time_source": src,
             "time_flags": ";".join(dict.fromkeys(flags + tflags)),
             "first_notification": p["first_update"], "last_notification": p["last_update"],
@@ -318,13 +325,24 @@ def summary(df: pd.DataFrame) -> None:
     print("flags:", fl[fl != ""].value_counts().to_dict())
 
 
+def build_impacts(df: pd.DataFrame) -> pd.DataFrame:
+    imp = schema.conform(ac.impacts(df), schema.IMPACT_COLUMNS)
+    problems = schema.validate_impacts(imp, df)
+    assert problems == [], problems
+    return imp
+
+
 def run() -> pd.DataFrame:
     stats: dict = {}
     df = schema.conform(build(load_entries(), stats))
     print(f"{SOURCE}: follow-up posts attached: {stats['follow_ups_attached']}; dropped: {stats['follow_ups_dropped']}")
     problems = schema.validate(df)
     assert problems == [], problems
+    imp = build_impacts(df)
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     df.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
+    imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summary(df)
+    print(f"{SOURCE}_impacts: {len(imp)} rows; evidence {imp['evidence'].value_counts().to_dict()}; "
+          f"severity {df['severity'].value_counts().to_dict()}")
     return df

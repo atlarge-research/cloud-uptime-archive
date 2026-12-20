@@ -79,7 +79,23 @@ Code: `cloud_rebuild/sources/aws_status_feed.py`, `aws_common.py`; tests `tests/
   describes an event of an earlier day ("On October 22, 2019, we detected ...") or only offers more
   information. 1 row: route53|1571877848 (stored as a 0-min incident at its post time).
 - `title` = summary (or the `<h4>` heading of a split post), `description` = one line per update
-  `"<stamp> <text>"`, `severity_raw` = status of the final entry ("0"-"3").
+  `"<stamp> <text>"`.
+- **Severity.** `severity_raw` = the peak `status` over all versions of the incident ("0"-"3"):
+  `current` entries drop to "0" when resolved, while archived entries keep the post's level
+  (archive = max of the current values in every case checked). Mapping, from the dashboard's own
+  legend (snapshot `20190112T030001/global-status.html`, images status0..3.gif; the live page
+  http://status.aws.amazon.com/ is gone): 0 "Service is operating normally" -> "", 1 "Informational
+  message" -> informational, 2 "Service degradation" -> degraded, 3 "Service disruption" -> outage.
+  Counts: informational 657, degraded 95, outage 20, "" 5 (posts only ever shown with status 0).
+- **Precision.** `start_precision_min`/`end_precision_min` = 1 for times written to the minute
+  (all text times found; "9 AM" would give 60, 0 rows), NA where the time is a notification fallback:
+  text 704 rows (1/1), text+notification 34 (1/NA), notification+text 4 (NA/1), notification 35 (NA/NA).
+- **Impacts** (`output/aws_status_feed_impacts.parquet`, 805 rows): one row per incident x service x
+  region. Service = the posting key without its region (`ec2-us-east-1` -> `ec2`, `s3-us-standard` ->
+  `s3`). The posting key gives (service, its region) with evidence `service_id` (region "" for keys
+  without a region: 105 rows); each extra region named in the final account gives a row of the same
+  service with evidence `text` (28 rows). Times, precision and severity are the incident's (the feed
+  has no per-service or per-region times). metro/subdivision/country are left empty.
 
 ## Coverage (by start_time year)
 
@@ -149,4 +165,4 @@ removed_from_feed 2, informational_post 1, has_follow_up_post 1, recurrence_enve
 - End of impact is only taken from explicit full-recovery statements; incidents that end with
   "the vast majority ... recovered" get the last notification as end (`end_not_stated`).
   Backlog statements ("the backlog ... was successfully delivered by 9:28 PM") are not ends.
-- Status in the feed is the status at the last snapshot, not the peak.
+- Severity is the peak status the feed showed; AWS gives one level per post, not per service or period.

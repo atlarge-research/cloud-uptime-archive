@@ -35,8 +35,21 @@ has one stray character after the JSON array (ignored).
   (rule as in the feed); 0 such events in the pulls.
 - `first_seen`/`last_seen` are **empty for every row** (NaT): pull times of day are unknown and the
   pulls are not snapshots. Do not compare them with aws_status_feed.
-- `severity_raw` is the event's level (peak; never "0"), while aws_status_feed has the status at its
-  last snapshot (can be "0"). The column means different things in the two sources.
+- **Severity.** `severity_raw` = event `status` (= the highest `event_log` status in all but 2
+  events, where it is one level higher; never "0"). Same 0-3 codes and mapping as aws_status_feed (1 informational, 2 degraded,
+  3 outage; legend of the old dashboard, see that notes file). The current AWS documentation
+  (https://docs.aws.amazon.com/health/latest/ug/aws-health-dashboard-status.html) only describes the
+  severity in words ("such as Impacted or Degraded") and gives no code table. In the overlap with the
+  feed, 63 of 64 events have the same level (ec2-us-east-2|1659028265: feed archive "2", HD "1").
+  Counts: informational 121, degraded 10, outage 3.
+- **Precision.** As in the feed: text 122 rows (1/1), text+notification 9 (1/NA),
+  notification+text 2 (NA/1), notification 1 (NA/NA).
+- **Impacts** (`output/aws_health_dashboard_impacts.parquet`, 1120 rows; 1-103 per incident, median 1):
+  the posting service (service_id), extra regions from the final account (text, 34 rows), and every
+  service in the event's `impacted_services` list with the region of its key (evidence service_id;
+  region "" for global keys such as `iam`, `cloudfront`: 165 rows with empty region). Each impacted
+  service's `severity_raw` is its own `max` level from the list (often lower than the event's level,
+  e.g. about 250 impacted-service entries at "1" in events at "2"). Times are the incident's.
 - `last_notification` is the last log entry, which can be months after the event when a post-event
   summary is appended (multipleservices-us-east-1|1686683280: end 2023-06-13 22:37,
   last_notification 2023-10-20). It is not a resolution time.
@@ -88,6 +101,7 @@ start_from_first_notification 2, recurrence_envelope 1, no_time_in_text 1, unrel
   drop starts in the feed in 2022, i.e. it is AWS posting fewer public events, not a source difference.
 - **Verdict: comparable; can be combined** by taking aws_status_feed up to 2022-05-15 and
   aws_health_dashboard from 2022-05-16 (or union on incident_id, which is identical in the overlap).
-  Differences to keep in mind: HD has no first_seen/last_seen, HD `severity_raw` is the event level
-  (feed: status at the last snapshot, can be "0"), HD may add regions of impacted services, and
+  Differences to keep in mind: HD has no first_seen/last_seen, both `severity_raw` are peak levels
+  (feed: peak over snapshots; 1 of 64 overlapping events differs), HD impacts add the impacted
+  services, and
   the 2024-04-11..2024-05-27 gap.

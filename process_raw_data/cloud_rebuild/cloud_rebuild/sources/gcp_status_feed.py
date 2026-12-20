@@ -31,6 +31,10 @@ WINDOW_DAYS = 300
 TEXT_WINDOW_TOLERANCE = pd.Timedelta(minutes=30)
 # Flag created_vs_first_update when 'created' and the first update time differ by more than this.
 CLOCK_TOLERANCE = pd.Timedelta(hours=1)
+# Feed `severity` -> schema severity. Checked: in all 980 new-format records `severity` and
+# `status_impact` agree 1:1 (low=SERVICE_INFORMATION, medium=SERVICE_DISRUPTION,
+# high=SERVICE_OUTAGE), and the dashboard legend defines these labels (see the notes).
+SEVERITY = {"low": "informational", "medium": "degraded", "high": "outage"}
 # possible_duplicate_of: same service_name, title similarity, start window, touching gap.
 DUP_TITLE_SIMILARITY = 0.9
 DUP_START_WINDOW = pd.Timedelta(hours=24)
@@ -200,10 +204,14 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "title": title,
         "description": desc,
         "severity_raw": str(rec.get("severity") or ""),
+        "severity": SEVERITY.get(str(rec.get("severity") or "").lower(), ""),
         "start_time": start,
         "end_time": end,
         "time_source": "feed",
         "time_flags": ";".join(flags),
+        # feed begin/end are ISO timestamps to the second
+        "start_precision_min": 1 if pd.notna(start) else pd.NA,
+        "end_precision_min": 1 if pd.notna(end) else pd.NA,
         "first_notification": first_n,
         "last_notification": last_n,
         "first_seen": obs["first_seen"],
@@ -219,6 +227,7 @@ def build_row(key: str, rec: dict, obs: dict, pull_locs: dict, alias: str | None
         "_onset": onset[0] if onset else pd.NaT,
         "_onset_raw": onset[1] if onset else "",
         "_links": gc.linked_incidents(rec),
+        "_products": list(dict.fromkeys(p for p in products if p)) or ([service_name] if service_name else [""]),
     }
 
 
@@ -276,7 +285,7 @@ def latest_versions(vers: pd.DataFrame, scans, link) -> dict[int, set]:
     return need
 
 
-def build_from_docs(docs: list[tuple], pull_locs: dict | None = None) -> pd.DataFrame:
+def build_from_docs(docs: list[tuple], pull_locs: dict | None = None, impacts: bool = False):
     """In-memory variant of run() for tests: docs = [(first_seen, last_seen, records), ...]."""
     docs = sorted(docs, key=lambda d: pd.Timestamp(d[0]))
     vers = pd.DataFrame({"first_seen": [pd.Timestamp(d[0]) for d in docs],
@@ -289,7 +298,32 @@ def build_from_docs(docs: list[tuple], pull_locs: dict | None = None) -> pd.Data
             if (k := gc.incident_key(r)) in keys:
                 records[link.get(k, k)] = r
     df = build(vers, scans, records, link, pull_locs or {})
-    return schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+    inc = schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
+    return (inc, build_impacts(df)) if impacts else inc
+
+
+def build_impacts(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per incident x region (or one row with region '' when there is none).
+
+    The feed lists products (`affected_products`) and locations separately and never says
+    which product failed where, so products are not crossed with regions: `service` is the
+    incident's products, sorted and ';'-joined (old format: the one service_name). evidence =
+    feed_unpaired when the regions come from feed location fields (and for rows without a
+    region), text when they come from the incident text. Times, precision and severity are
+    the incident's.
+    """
+    rows = []
+    for r, products in zip(df.drop(columns=["_products"]).itertuples(), df["_products"]):
+        regions = [x for x in r.regions.split(";") if x] or [""]
+        evidence = "text" if r.location_source == "text" and regions != [""] else "feed_unpaired"
+        service = ";".join(sorted({p for p in products if p}))
+        for reg in regions:
+            rows.append({"provider": "gcp", "incident_id": r.incident_id, "service": service, "region": reg,
+                         "start_time": r.start_time, "end_time": r.end_time,
+                         "start_precision_min": r.start_precision_min, "end_precision_min": r.end_precision_min,
+                         "severity": r.severity, "severity_raw": r.severity_raw, "evidence": evidence})
+    imp = schema.conform(pd.DataFrame(rows), schema.IMPACT_COLUMNS)
+    return imp.drop_duplicates(["incident_id", "service", "region", "start_time"]).reset_index(drop=True)
 
 
 def _add_flag(df: pd.DataFrame, i, flag: str) -> None:
@@ -383,6 +417,22 @@ def summarize(df: pd.DataFrame) -> None:
     print("flags:\n" + flags[flags != ""].value_counts().to_string())
 
 
+def summarize_impacts(df: pd.DataFrame, imp: pd.DataFrame) -> None:
+    y = df["start_time"].dt.year
+    print("severity per year:\n" + pd.crosstab(y, df["severity"]).to_string())
+    print("precision (start, end): " + str(df[["start_precision_min", "end_precision_min"]]
+                                           .astype("object").fillna("NA").value_counts().to_dict()))
+    iy = imp["start_time"].dt.year
+    print(f"impact rows: {len(imp)} for {imp['incident_id'].nunique()} incidents")
+    print("impact rows per year x evidence:\n" + pd.crosstab(iy, imp["evidence"]).to_string())
+    per = imp.groupby("incident_id").size()
+    print("rows per incident: " + str(per.describe().round(1).to_dict()))
+    nprod = imp["service"].str.count(";") + 1
+    print("rows without region: " + str((imp["region"] == "").sum()) + "; distinct service values: "
+          + str(imp["service"].nunique()) + "; rows with several products: " + str((nprod > 1).sum())
+          + "; distinct regions: " + str(imp["region"].nunique()))
+
+
 def run() -> pd.DataFrame:
     vers = inventory.versions("gcp", FILE)
     with ProcessPoolExecutor(max_workers=config.WORKERS) as pool:
@@ -398,10 +448,16 @@ def run() -> pd.DataFrame:
     print(f"pass 2: {len(records)} incidents from {len(need)} versions", flush=True)
     df = build(vers, scans, records, link, load_pull_locations())
     text_window_stats(df)
+    imp = build_impacts(df)
     df = schema.conform(df).sort_values(["start_time", "incident_id"]).reset_index(drop=True)
     problems = schema.validate(df)
     assert problems == [], problems
+    imp = imp.sort_values(["start_time", "incident_id", "service", "region"]).reset_index(drop=True)
+    problems = schema.validate_impacts(imp, df)
+    assert problems == [], problems
     config.OUTPUT.mkdir(parents=True, exist_ok=True)
     df.to_parquet(config.OUTPUT / f"{SOURCE}.parquet", index=False)
+    imp.to_parquet(config.OUTPUT / f"{SOURCE}_impacts.parquet", index=False)
     summarize(df)
+    summarize_impacts(df, imp)
     return df

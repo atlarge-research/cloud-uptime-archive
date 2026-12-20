@@ -7,34 +7,52 @@ per source are in `process_raw_data/cloud_rebuild/output/*.notes.md`.
 
 ## Files
 
-| File | What one row is | Years | Use it for |
-|---|---|---|---|
-| `aws_incidents.parquet` | One post on the AWS status page (old Service Health Dashboard to Apr 2023, then the AWS Health Dashboard) | Nov 2016 - May 2025 | AWS incidents with stated impact times and regions |
-| `gcp_incidents.parquet` | One incident on the Google Cloud status page | Nov 2016 - Apr 2025 | GCP incidents |
-| `azure_status_posts.parquet` | One post on Azure's public status history | Nov 2017 - Apr 2020 and Nov 2019 - Apr 2025 (see below) | Azure incidents with stated impact times |
-| `azure_dashboard.parquet` | One outage reconstructed from the status icons of the Azure status dashboard | Nov 2017 - Apr 2025 | Which services and regions Azure marked as affected, at polling precision |
-| `azure_dashboard_cells.parquet` | One service's part of a dashboard outage | Nov 2017 - Apr 2025 | Detail behind `azure_dashboard` |
+| File | One row per |
+|---|---|
+| `aws_incidents.parquet` | AWS post (old Service Health Dashboard to Apr 2023, then the AWS Health Dashboard). One large event can have several posts, one per service |
+| `gcp_incidents.parquet` | Incident on the Google Cloud status page |
+| `azure_incidents.parquet` | Post on Azure's public status history, plus outages seen only on the Azure status dashboard (flag `dashboard_only`) |
+| `<provider>_impacts.parquet` | Incident x service x region, keyed by `incident_id`. Every incident has at least one row |
 
-Sources that measure different things are in separate files. Do not add the Azure posts and the
-Azure dashboard together: they describe many of the same events.
+Count incidents from the incidents files, never from the impacts files. Incident counts are not
+comparable across providers: each counts what the provider published as one incident.
 
-## Columns (same in every file)
+## Incident columns
 
 | Column | Meaning |
 |---|---|
 | `provider`, `source` | `aws` / `azure` / `gcp`, and which input the row came from |
-| `incident_id` | Stable key within the source (AWS: `service|post time`, GCP: incident id, Azure posts: `azure:<tracking id>`) |
+| `incident_id` | Stable key (AWS: `service|post time`, GCP: incident id, Azure posts: `azure:<tracking id>`) |
 | `service_id`, `service_name`, `title`, `description` | As published by the provider (final version seen) |
-| `severity_raw` | The provider's own level, verbatim. Not comparable across providers |
+| `severity` | `informational`, `degraded` or `outage`, mapped from the provider's own level (`severity_raw`). Empty when the provider gives none (most Azure posts) |
 | `start_time`, `end_time` | Impact window in UTC (see "Times") |
-| `time_source` | `text` (stated in the incident text), `feed` (provider's structured begin/end), `notification` (first/last update, used when the text states no time), `snapshot` (dashboard polling bounds) |
-| `time_flags` | `;`-separated notes on the row, e.g. `end_not_stated`, `zone_corrected`, `text_onset_earlier`, `poll_3h`, `removed_from_feed`, `possible_duplicate_of:<id>`. Listed per source in the notes |
+| `start_precision_min`, `end_precision_min` | Resolution of the stated time in minutes: 1 when stated to the minute, 60 or 180 for Azure dashboard polling; empty when the time is a fallback (e.g. the last update, because no end was stated) |
+| `time_source` | `text`, `feed`, `notification` (first/last update used because the text states no time) or `snapshot` (dashboard polling) |
+| `time_flags` | `;`-separated notes, e.g. `end_not_stated`, `zone_corrected`, `text_onset_earlier`, `poll_3h`, `removed_from_feed`, `possible_duplicate_of:<id>`, `dashboard_only` |
 | `first_notification`, `last_notification` | First and last provider update (UTC). `last_notification` can be months later when a post-incident report was appended |
-| `first_seen`, `last_seen` | First and last snapshot that showed the row (empty for rows that only come from later pulls) |
-| `regions` | Provider region codes, `;`-separated (`us-east-1`, `eastus`, `us-central1`; GCP also `us`/`eu`/`asia` multi-regions). **Empty means the source does not say**, not "global" |
-| `location_raw` | The location text as found |
-| `location_source` | Where `regions` came from: `service_id`, `title`, `text`, `feed_field`, `dashboard_cell`, or `none` |
+| `first_seen`, `last_seen` | First and last snapshot that showed the incident (empty for rows that only come from later pulls) |
+| `regions` | Provider region codes, `;`-separated. **Empty means the source does not say**, not "global" |
+| `location_raw`, `location_source` | The location text as found, and where `regions` came from |
 | `scope` | `regional`, `multi_region` or `global` only when the source says so (or lists several regions); otherwise `unspecified` |
+
+## Impact columns
+
+| Column | Meaning |
+|---|---|
+| `incident_id` | Key into the incidents file |
+| `service` | Service affected. For GCP this can list several products (`;`-joined), because Google does not say which product was affected in which location |
+| `region`, `metro`, `subdivision`, `country` | Region code and its location from the provider's documentation. `metro` is as specific as the provider states (a city, or only a state); use `subdivision` (ISO 3166-2, e.g. `US-VA`) to match co-located regions across providers. Empty when not documented |
+| `start_time`, `end_time`, precision, `severity` | The incident's values, except for Azure dashboard rows, which have each service's own polling interval and level |
+| `evidence` | How the service-region pair is known: `service_id` (AWS service key), `text`, `feed_unpaired` (GCP products and locations listed separately), `dashboard_cell` (Azure status grid), `post` (Azure post without dashboard detail) |
+
+Example (pandas): incidents touching Virginia in 2021:
+
+```python
+inc = pd.concat(pd.read_parquet(f"{p}_incidents.parquet") for p in ("aws", "gcp", "azure"))
+imp = pd.concat(pd.read_parquet(f"{p}_impacts.parquet") for p in ("aws", "gcp", "azure"))
+va = imp[(imp.subdivision == "US-VA") & (imp.start_time.dt.year == 2021)].incident_id.unique()
+inc[inc.incident_id.isin(va)]
+```
 
 ## Times
 
@@ -56,15 +74,18 @@ Azure dashboard together: they describe many of the same events.
   `severity=low` in Q2 2022 (the 2023 peak is low-severity posts; medium and high are flat), and GCP
   posted far fewer public incidents from 2025 on. Region fields exist only from Mar 2022; before that,
   regions come from the text and are often empty.
-- **Azure**:
+- **Azure** (`azure_incidents`):
   - Status posts were captured from the snapshots for Nov 2017 - 21 Apr 2020 and Jul 2024 - Apr 2025,
     and from Azure's own history (pulled Nov 2024 and May 2025) for Nov 2019 - Apr 2025. Where both
     exist they are the same posts. But Azure posted far fewer incidents publicly after 2019 (about 90
     a year in 2018, 13-37 a year in 2020-2024; the rest went only to customers' Service Health), and
     posts removed before the pulls are lost. **Counts per year reflect Azure's posting policy, not
     reliability**, and Azure counts are not comparable with AWS or GCP.
-  - The dashboard adds outages Azure marked on its status grid, including some with no post. It does
-    not capture incidents shown only in Service Health.
+  - Posts are matched to the outages Azure marked on its status dashboard (by tracking ID, or by time
+    and region when exactly one post fits). Matched posts keep their stated times and get the
+    dashboard's services and regions in the impacts file; outages with no post are added as
+    `dashboard_only` rows with polling precision. Incidents shown only in customers' Service Health
+    are not captured.
   - For May 2020 - Nov 2024 you can list broadly communicated Azure incidents with stated windows and
     (for about half) regions, and use them as lower bounds ("at least N public incidents touching
     region R"). You cannot derive incident rates, trends or per-region frequencies, and an empty month
