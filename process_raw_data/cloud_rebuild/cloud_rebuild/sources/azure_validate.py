@@ -21,7 +21,7 @@ from .. import config
 from . import azure_common as ac
 
 ROOT = Path(__file__).resolve().parents[2]
-TRACES = Path(os.environ.get("CUA_TRACES", ROOT.parent.parent / "traces"))
+TRACES = Path(os.environ.get("CUA_TRACES", ROOT / "reference" / "v0.1"))
 KNOWN = ROOT / "tests" / "known_incidents.csv"
 TOL = pd.Timedelta(minutes=5)
 

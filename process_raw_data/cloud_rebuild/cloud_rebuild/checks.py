@@ -16,7 +16,7 @@ from . import config, schema
 
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN = ROOT / "tests" / "known_incidents.csv"
-PUBLISHED = ROOT / "published" if (ROOT / "published").is_dir() else ROOT.parent.parent / "traces"
+PUBLISHED = ROOT / "reference" / "v0.1"  # the files published before this rebuild
 MATCH_WINDOW = pd.Timedelta(hours=6)
 
 

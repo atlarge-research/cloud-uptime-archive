@@ -1,6 +1,7 @@
 # Public cloud incidents (AWS, Azure, GCP), rebuilt
 
-These files replace `traces/{2018,2019,2020}_fixed_infra_cloud.parquet`. They were rebuilt from
+`cloud_incidents.parquet` and `cloud_impacts.parquet` replace the earlier
+`{2018,2019,2020}_fixed_infra_cloud.parquet` files. They were rebuilt from
 hourly snapshots of the providers' public status pages (Nov 2017 - Apr 2025) plus a few later pulls of
 the providers' own incident history. The code is in `process_raw_data/cloud_rebuild/`; detailed notes
 per source are in `process_raw_data/cloud_rebuild/output/*.notes.md`.
@@ -9,11 +10,11 @@ per source are in `process_raw_data/cloud_rebuild/output/*.notes.md`.
 
 | File | One row per |
 |---|---|
-| `incidents.parquet` | Event, for all three providers (`provider` column). AWS: the old Service Health Dashboard posted once per service, so its posts are grouped into events; after Apr 2023 the AWS Health Dashboard events. GCP: posts that Google links to one parent incident are joined. Azure: a post on Azure's public status history, or an outage seen only on the Azure status dashboard (flag `dashboard_only`) |
-| `impacts.parquet` | Event x original post x service x region, keyed by `incident_id`; `source_id` is the original post. Every event has at least one row |
+| `cloud_incidents.parquet` | Event, for all three providers (`provider` column). AWS: the old Service Health Dashboard posted once per service, so its posts are grouped into events; after Apr 2023 the AWS Health Dashboard events. GCP: posts that Google links to one parent incident are joined. Azure: a post on Azure's public status history, or an outage seen only on the Azure status dashboard (flag `dashboard_only`) |
+| `cloud_impacts.parquet` | Event x original post x service x region, keyed by `incident_id`; `source_id` is the original post. Every event has at least one row |
 
-One incident row is one event for every provider. Count events from `incidents.parquet`, never from
-`impacts.parquet`.
+One incident row is one event for every provider. Count events from `cloud_incidents.parquet`, never
+from `cloud_impacts.parquet`.
 
 ### Comparing providers
 
@@ -71,8 +72,8 @@ Example (pandas): incidents touching Virginia in 2021:
 ```python
 import pandas as pd
 
-inc = pd.read_parquet("incidents.parquet")
-imp = pd.read_parquet("impacts.parquet")
+inc = pd.read_parquet("traces/cloud_incidents.parquet")
+imp = pd.read_parquet("traces/cloud_impacts.parquet")
 va = imp[(imp.subdivision == "US-VA") & (imp.start_time.dt.year == 2021)].incident_id.unique()
 inc[inc.incident_id.isin(va)]
 ```

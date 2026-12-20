@@ -1,6 +1,6 @@
 """Compare output/gcp_status_feed.parquet with the published files and known incidents.
 
-    python -m cloud_rebuild.sources.gcp_compare <dir with 20xx_fixed_infra_cloud.parquet>
+    python -m cloud_rebuild.sources.gcp_compare reference/v0.1
 
 Published GCP rows are matched to rebuilt incidents on first_notification (within 2 min) plus
 service id or name: the feed's ``created`` / first update time never changes between versions,

@@ -12,6 +12,7 @@ command there in a uv environment (Python 3.12), then copies `output/` back:
 scripts/node4.sh python -m cloud_rebuild inventory      # stage 1
 scripts/node4.sh python -m cloud_rebuild <stage> ...
 scripts/node4.sh pytest -q
+scripts/publish.sh                                       # copy the release into ../../traces/
 ```
 
 ## Inputs
@@ -32,8 +33,8 @@ scripts/node4.sh pytest -q
 3. **checks** (`checks.py`): schema validation, coverage and quality per year, known incidents
    with official times (`tests/known_incidents.csv`), comparison with the published files ->
    `output/checks_report.md`.
-4. **outputs** (`outputs.py`): the release files in `output/release/`: `incidents.parquet` and
-   `impacts.parquet` for all providers (see `RELEASE_README.md`), with locations from `cloud_rebuild/data/regions.csv`.
+4. **outputs** (`outputs.py`): the release files in `output/release/` (not committed):
+   `cloud_incidents.parquet` and `cloud_impacts.parquet` for all providers (see `RELEASE_README.md`), with locations from `cloud_rebuild/data/regions.csv`.
 
 Full run (about 20 min on node4):
 

@@ -1,7 +1,7 @@
 """Stage 5: write the release files from the per-source outputs.
 
-Two files for all providers: incidents.parquet (one row per event as the provider reported it)
-and impacts.parquet (one row per event x service x region, keyed by incident_id; source_id = the
+Two files for all providers: cloud_incidents.parquet (one row per event as the provider reported
+it) and cloud_impacts.parquet (one row per event x service x region, keyed by incident_id; source_id = the
 original post). Per provider, the inputs are:
 
 - aws: aws_events, which groups the per-service posts of the old feed into events and keeps the
@@ -51,9 +51,9 @@ def run() -> None:
     assert not problems, problems
     shutil.rmtree(RELEASE, ignore_errors=True)
     RELEASE.mkdir(parents=True)
-    incidents.to_parquet(RELEASE / "incidents.parquet", index=False)
-    impacts.to_parquet(RELEASE / "impacts.parquet", index=False)
-    shutil.copy(config.OUTPUT.parent / "RELEASE_README.md", RELEASE / "README.md")
+    incidents.to_parquet(RELEASE / "cloud_incidents.parquet", index=False)
+    impacts.to_parquet(RELEASE / "cloud_impacts.parquet", index=False)
+    shutil.copy(config.OUTPUT.parent / "RELEASE_README.md", RELEASE / "cloud_README.md")
     for provider, df in incidents.groupby("provider"):
         years = df["start_time"].fillna(df["first_seen"]).dt.year.value_counts().sort_index()
         print(f"{provider}: {len(df)} incidents ({int(df['has_review'].sum())} with review), "
